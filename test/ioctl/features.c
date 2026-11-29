@@ -1386,13 +1386,13 @@ static void test_get_resv_persist(void)
 
 static void test_set_write_protect(void)
 {
-	/* nvme_set_features_write_protect() ignores SAVE */
 	enum nvme_feat_nswpcfg_state STATE =
 		NVME_FEAT_NS_WRITE_PROTECT_PERMANENT;
 	struct mock_cmd mock_admin_cmd = {
 		.opcode = nvme_admin_set_features,
 		.nsid = TEST_NSID,
-		.cdw10 = NVME_FEAT_FID_WRITE_PROTECT,
+		.cdw10 = (uint32_t)1 << 31 /* SAVE */
+		       | NVME_FEAT_FID_WRITE_PROTECT,
 		.cdw11 = STATE,
 		.result = TEST_RESULT,
 	};
