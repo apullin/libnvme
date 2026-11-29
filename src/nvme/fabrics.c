@@ -1942,14 +1942,16 @@ int nvmf_register_ctrl(nvme_ctrl_t c, enum nvmf_dim_tas tas, __u32 *result)
 		       (c >= 'A' && c <= 'F') ? c - 'A' + 10 : c - 'a' + 10))
 
 /* returns newly allocated string */
-static char *unescape_uri(const char *str, int len)
+static char *unescape_uri(const char *str, ssize_t len)
 {
 	char *dst;
-	int l;
-	int i, j;
+	size_t l, i, j;
 
-	l = len > 0 ? len : strlen(str);
+	/* len < 0 denotes a NUL-terminated input; len == 0 is a valid empty slice */
+	l = len >= 0 ? (size_t)len : strlen(str);
 	dst = malloc(l + 1);
+	if (!dst)
+		return NULL;
 	for (i = 0, j = 0; i < l; i++, j++) {
 		if (str[i] == '%' && i + 2 < l &&
 		    IS_XDIGIT(str[i + 1]) && IS_XDIGIT(str[i + 2])) {
@@ -1986,6 +1988,11 @@ struct nvme_fabrics_uri *nvme_parse_uri(const char *str)
 	 *  -CONTROLLER PORT]/NQN.2014-08.ORG.NVMEXPRESS.DISCOVERY/<NID>
 	 */
 
+	if (!str) {
+		errno = EINVAL;
+		return NULL;
+	}
+
 	uri = calloc(1, sizeof(struct nvme_fabrics_uri));
 	if (!uri)
 		return NULL;
@@ -2007,8 +2014,13 @@ struct nvme_fabrics_uri *nvme_parse_uri(const char *str)
 	/* split userinfo */
 	host = strrchr(authority, '@');
 	if (host) {
-		host++;
 		uri->userinfo = unescape_uri(authority, host - authority);
+		if (!uri->userinfo) {
+			nvme_free_uri(uri);
+			errno = ENOMEM;
+			return NULL;
+		}
+		host++;
 	} else
 		host = authority;
 
@@ -2022,7 +2034,12 @@ struct nvme_fabrics_uri *nvme_parse_uri(const char *str)
 			errno = EINVAL;
 			return NULL;
 		}
-		uri->host = unescape_uri(h, 0);
+		uri->host = unescape_uri(h, -1);
+		if (!uri->host) {
+			nvme_free_uri(uri);
+			errno = ENOMEM;
+			return NULL;
+		}
 	}
 
 	/* split path into elements */
@@ -2032,13 +2049,23 @@ struct nvme_fabrics_uri *nvme_parse_uri(const char *str)
 		/* separate the fragment */
 		e = strrchr(path, '#');
 		if (e) {
-			uri->fragment = unescape_uri(e + 1, 0);
+			uri->fragment = unescape_uri(e + 1, -1);
+			if (!uri->fragment) {
+				nvme_free_uri(uri);
+				errno = ENOMEM;
+				return NULL;
+			}
 			*e = '\0';
 		}
 		/* separate the query string */
 		e = strrchr(path, '?');
 		if (e) {
-			uri->query = unescape_uri(e + 1, 0);
+			uri->query = unescape_uri(e + 1, -1);
+			if (!uri->query) {
+				nvme_free_uri(uri);
+				errno = ENOMEM;
+				return NULL;
+			}
 			*e = '\0';
 		}
 
@@ -2047,15 +2074,34 @@ struct nvme_fabrics_uri *nvme_parse_uri(const char *str)
 			if (*e == '/' && *(e + 1) != '/')
 				i++;
 		uri->path_segments = calloc(i + 2, sizeof(char *));
+		if (!uri->path_segments) {
+			nvme_free_uri(uri);
+			errno = ENOMEM;
+			return NULL;
+		}
 
 		i = 0;
 		elem = strtok_r(path, "/", &e);
-		if (elem)
-			uri->path_segments[i++] = unescape_uri(elem, 0);
+		if (elem) {
+			uri->path_segments[i] = unescape_uri(elem, -1);
+			if (!uri->path_segments[i]) {
+				nvme_free_uri(uri);
+				errno = ENOMEM;
+				return NULL;
+			}
+			i++;
+		}
 		while (elem && strlen(elem)) {
 			elem = strtok_r(NULL, "/", &e);
-			if (elem)
-				uri->path_segments[i++] = unescape_uri(elem, 0);
+			if (elem) {
+				uri->path_segments[i] = unescape_uri(elem, -1);
+				if (!uri->path_segments[i]) {
+					nvme_free_uri(uri);
+					errno = ENOMEM;
+					return NULL;
+				}
+				i++;
+			}
 		}
 	}
 
