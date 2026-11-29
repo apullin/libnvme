@@ -8,6 +8,7 @@
  */
 #include <dirent.h>
 #include <errno.h>
+#include <limits.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <stdio.h>
@@ -2713,7 +2714,7 @@ static int nvme_strtou32(const char *str, void *res)
 static int nvme_strtoi(const char *str, void *res)
 {
 	char *endptr;
-	int v;
+	long v;
 
 	errno = 0;
 	v = strtol(str, &endptr, 0);
@@ -2726,7 +2727,10 @@ static int nvme_strtoi(const char *str, void *res)
 		return -EINVAL;
 	}
 
-	*(int *)res = v;
+	if (v < INT_MIN || v > INT_MAX)
+		return -ERANGE;
+
+	*(int *)res = (int)v;
 	return 0;
 }
 
@@ -2746,13 +2750,18 @@ static int nvme_strtoeuid(const char *str, void *res)
 	__u8 *eui = res;
 	int hi, lo, i;
 
-	/* the sysfs eui attribute is the EUI-64 as 16 hex digits */
+	/* Kernel eui_show() emits "%8ph" (space-separated); allow separators */
 	for (i = 0; i < 8; i++) {
-		hi = hex_digit(str[2 * i]);
-		lo = hex_digit(str[2 * i + 1]);
-		if (hi < 0 || lo < 0)
+		while (*str == ' ' || *str == ':' || *str == '-')
+			str++;
+		hi = hex_digit(str[0]);
+		if (hi < 0)
 			return -EINVAL;
-		eui[i] = hi << 4 | lo;
+		lo = hex_digit(str[1]);
+		if (lo < 0)
+			return -EINVAL;
+		eui[i] = (hi << 4) | lo;
+		str += 2;
 	}
 	return 0;
 }
@@ -2819,7 +2828,7 @@ static int nvme_ns_init(const char *path, struct nvme_ns *ns)
 	struct sysfs_attr_table base[] = {
 		{ &ns->nsid,      nvme_strtou32,  true, "nsid" },
 		{ &size,          nvme_strtou64,  true, "size" },
-		{ &ns->lba_size,  nvme_strtou32,  true, "queue/logical_block_size" },
+		{ &ns->lba_size,  nvme_strtoi,    true, "queue/logical_block_size" },
 		{ ns->eui64,      nvme_strtoeuid, false, "eui" },
 		{ ns->nguid,      nvme_strtouuid, false, "nguid" },
 		{ ns->uuid,       nvme_wwidtouuid, false, "wwid" }
@@ -2829,7 +2838,7 @@ static int nvme_ns_init(const char *path, struct nvme_ns *ns)
 	if (ret)
 		return ret;
 
-	if (!ns->lba_size || (ns->lba_size & (ns->lba_size - 1)))
+	if (ns->lba_size <= 0 || (ns->lba_size & (ns->lba_size - 1)))
 		return -EINVAL;
 
 	ns->lba_shift = GETSHIFT(ns->lba_size);
@@ -2846,9 +2855,11 @@ static int nvme_ns_init(const char *path, struct nvme_ns *ns)
 		return -errno;
 	ret = stat(attr, &sb);
 	if (ret == 0) {
+		/* Stage via int so -fshort-enums builds cannot clobber adjacent fields */
+		int csi = 0;
 		/* only available on kernels >= 6.8 */
 		struct sysfs_attr_table ext[] = {
-			{ &ns->csi,       nvme_strtoi,	 true, "csi" },
+			{ &csi,           nvme_strtoi,	 true, "csi" },
 			{ &ns->lba_util,  nvme_strtou64, true, "nuse" },
 			{ &ns->meta_size, nvme_strtoi,	 true, "metadata_bytes"},
 
@@ -2857,6 +2868,9 @@ static int nvme_ns_init(const char *path, struct nvme_ns *ns)
 		ret = parse_attrs(path, ext, ARRAY_SIZE(ext));
 		if (ret)
 			return ret;
+		if (csi < 0 || csi > UINT8_MAX)
+			return -EINVAL;
+		ns->csi = csi;
 	} else {
 		_cleanup_free_ struct nvme_id_ns *id = NULL;
 		uint8_t flbas;
