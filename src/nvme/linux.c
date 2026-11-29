@@ -8,6 +8,7 @@
  */
 
 #include <stdio.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
@@ -59,14 +60,24 @@ int nvme_open(const char *name)
 {
 	int ret, fd, id, ns;
 	struct stat stat;
+	char end;
 	bool c;
 
-	ret = sscanf(name, "nvme%dn%d", &id, &ns);
-	if (ret != 1 && ret != 2) {
+	if (!name) {
 		errno = EINVAL;
 		return -1;
 	}
-	c = ret == 1;
+
+	/* Trailing %c rejects partition nodes (nvme0n1p1) and relative paths */
+	if (sscanf(name, "nvme%dn%d%c", &id, &ns, &end) == 2 &&
+	    id >= 0 && ns >= 0) {
+		c = false;
+	} else if (sscanf(name, "nvme%d%c", &id, &end) == 1 && id >= 0) {
+		c = true;
+	} else {
+		errno = EINVAL;
+		return -1;
+	}
 
 	fd = __nvme_open(name);
 	if (fd < 0)
@@ -175,20 +186,29 @@ int nvme_clear_etdas(int fd, bool *changed)
 
 int nvme_get_uuid_list(int fd, struct nvme_id_uuid_list *uuid_list)
 {
+	_cleanup_free_ struct nvme_id_ctrl *ctrl = NULL;
 	int err;
-	struct nvme_id_ctrl ctrl;
 
-	memset(&ctrl, 0, sizeof(struct nvme_id_ctrl));
-	err = nvme_identify_ctrl(fd, &ctrl);
+	ctrl = __nvme_alloc(sizeof(*ctrl));
+	if (!ctrl) {
+		errno = ENOMEM;
+		return -1;
+	}
+
+	err = nvme_identify_ctrl(fd, ctrl);
 	if (err) {
 		fprintf(stderr, "ERROR: nvme_identify_ctrl() failed 0x%x\n", err);
 		return err;
 	}
 
-	if ((ctrl.ctratt & NVME_CTRL_CTRATT_UUID_LIST) == NVME_CTRL_CTRATT_UUID_LIST)
-		err = nvme_identify_uuid(fd, uuid_list);
+	/* Fail explicitly when UUID List is unsupported rather than leaving output unset */
+	if ((le32_to_cpu(ctrl->ctratt) & NVME_CTRL_CTRATT_UUID_LIST) !=
+	    NVME_CTRL_CTRATT_UUID_LIST) {
+		errno = ENOTSUP;
+		return -1;
+	}
 
-	return err;
+	return nvme_identify_uuid(fd, uuid_list);
 }
 
 int nvme_get_telemetry_max(int fd, enum nvme_telemetry_da *da, size_t *data_tx)
@@ -211,15 +231,20 @@ int nvme_get_telemetry_max(int fd, enum nvme_telemetry_da *da, size_t *data_tx)
 			/* assuming CAP.MPSMIN is zero minimum Memory Page Size is at least
 			 * 4096 bytes
 			 */
-			*data_tx = (1 << id_ctrl->mdts) * 4096;
+			unsigned int shift = id_ctrl->mdts + 12;
+
+			if (shift >= sizeof(size_t) * 8)
+				*data_tx = SIZE_MAX;
+			else
+				*data_tx = (size_t)1 << shift;
 		}
 	}
 	if (da) {
+		*da = 0;
 		if (id_ctrl->lpa & 0x8)
 			*da = NVME_TELEMETRY_DA_3;
 		if (id_ctrl->lpa & 0x40)
 			*da = NVME_TELEMETRY_DA_4;
-
 	}
 	return err;
 }
@@ -301,6 +326,10 @@ int nvme_get_telemetry_log(int fd, bool create, bool ctrl, bool rae, size_t max_
 
 	if (dalb == 0) {
 		errno = ENOENT;
+		return -1;
+	}
+	if (dalb > (SIZE_MAX / xfer) - 1) {
+		errno = EOVERFLOW;
 		return -1;
 	}
 
@@ -395,6 +424,11 @@ int nvme_get_lba_status_log(int fd, bool rae, struct nvme_lba_status_log **log)
 		*log = buf;
 		buf = NULL;
 		return 0;
+	}
+	if (size < sizeof(*buf) || (size & 0x3)) {
+		*log = NULL;
+		errno = EPROTO;
+		return -1;
 	}
 
 	tmp = realloc(buf, size);
@@ -496,6 +530,10 @@ int nvme_get_logical_block_size(int fd, __u32 nsid, int *blksize)
 		return ret;
 
 	nvme_id_ns_flbas_to_lbaf_inuse(ns->flbas, &flbas);
+	if (ns->lbaf[flbas].ds >= 31) {
+		errno = EPROTO;
+		return -1;
+	}
 	*blksize = 1 << ns->lbaf[flbas].ds;
 
 	return 0;
@@ -604,7 +642,7 @@ int nvme_gen_dhchap_key(char *hostnqn, enum nvme_hmac_alg hmac,
 	if (hmac != NVME_HMAC_ALG_NONE) {
 		nvme_msg(NULL, LOG_ERR, "HMAC transformation not supported; " \
 			"recompile with OpenSSL support.\n");
-		errno = -EINVAL;
+		errno = EINVAL;
 		return -1;
 	}
 
@@ -1557,15 +1595,12 @@ unsigned char *nvme_read_key(long keyring_id, long key_id, int *len)
 	int ret;
 
 	ret = nvme_set_keyring(keyring_id);
-	if (ret < 0) {
-		errno = -ret;
+	if (ret < 0)
 		return NULL;
-	}
 	ret = keyctl_read_alloc(key_id, &buffer);
-	if (ret < 0) {
-		errno = -ret;
+	if (ret < 0)
 		buffer = NULL;
-	} else
+	else
 		*len = ret;
 
 	return buffer;
@@ -1912,7 +1947,7 @@ long nvme_insert_tls_key_versioned(const char *keyring, const char *key_type,
 	nvme_msg(NULL, LOG_ERR, "key operations not supported; "
 		 "recompile with keyutils support.\n");
 	errno = ENOTSUP;
-	return -1;
+	return 0;
 }
 
 long nvme_insert_tls_key_compat(const char *keyring, const char *key_type,
@@ -1923,7 +1958,7 @@ long nvme_insert_tls_key_compat(const char *keyring, const char *key_type,
 	nvme_msg(NULL, LOG_ERR, "key operations not supported; "
 		 "recompile with keyutils support.\n");
 	errno = ENOTSUP;
-	return -1;
+	return 0;
 }
 
 long nvme_revoke_tls_key(const char *keyring, const char *key_type,
@@ -2043,19 +2078,28 @@ unsigned char *nvme_import_tls_key_versioned(const char *encoded_key,
 	int err, _version, _hmac, decoded_len;
 	size_t len;
 
-	if (sscanf(encoded_key, "NVMeTLSkey-%d:%02x:*s",
-		   &_version, &_hmac) != 2) {
+	if (!encoded_key) {
 		errno = EINVAL;
 		return NULL;
 	}
 
-	if (_version != 1) {
+	len = strlen(encoded_key);
+	if (len < 16 ||
+	    sscanf(encoded_key, "NVMeTLSkey-%1d:%02x:",
+		   &_version, &_hmac) != 2 ||
+	    encoded_key[12] != ':' || encoded_key[15] != ':') {
+		errno = EINVAL;
+		return NULL;
+	}
+
+	if (_version != 1 || _hmac < 0) {
 		errno = EINVAL;
 		return NULL;
 	}
 	*version = _version;
 
-	len = strlen(encoded_key);
+	if (encoded_key[len - 1] != ':')
+		goto err_inval;
 	switch (_hmac) {
 	case NVME_HMAC_ALG_NONE:
 		if (len != 65 && len != 89)
