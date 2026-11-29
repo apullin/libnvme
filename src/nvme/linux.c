@@ -579,9 +579,11 @@ int nvme_set_attr(const char *dir, const char *attr, const char *value)
 
 static char *__nvme_get_attr(const char *path)
 {
-	char value[4096] = { 0 };
-	int ret, fd;
-	int saved_errno;
+	char value[4096];
+	ssize_t ret;
+	size_t len;
+	int fd, saved_errno;
+	char *out;
 
 	fd = open(path, O_RDONLY);
 	if (fd < 0)
@@ -595,15 +597,27 @@ static char *__nvme_get_attr(const char *path)
 		return NULL;
 	}
 	errno = 0;
-	if (!strlen(value))
+	if (!ret)
 		return NULL;
 
-	if (value[strlen(value) - 1] == '\n')
-		value[strlen(value) - 1] = '\0';
-	while (strlen(value) > 0 && value[strlen(value) - 1] == ' ')
-		value[strlen(value) - 1] = '\0';
+	value[ret] = '\0';
+	len = strlen(value);
+	if (!len)
+		return NULL;
 
-	return strlen(value) ? strdup(value) : NULL;
+	if (value[len - 1] == '\n')
+		value[--len] = '\0';
+	while (len > 0 && value[len - 1] == ' ')
+		value[--len] = '\0';
+
+	if (!len)
+		return NULL;
+
+	out = malloc(len + 1);
+	if (!out)
+		return NULL;
+	memcpy(out, value, len + 1);
+	return out;
 }
 
 char *nvme_get_attr(const char *dir, const char *attr)
