@@ -1083,10 +1083,18 @@ nvme_ctrl_t nvmf_connect_disc_entry(nvme_host_t h,
 				    const struct nvme_fabrics_config *cfg,
 				    bool *discover)
 {
+	char trsvcid_buf[sizeof(e->trsvcid) + 1] = { 0 };
+	char traddr_buf[sizeof(e->traddr) + 1] = { 0 };
+	char subnqn_buf[sizeof(e->subnqn) + 1] = { 0 };
 	const char *transport;
 	char *traddr = NULL, *trsvcid = NULL;
 	nvme_ctrl_t c;
 	int ret;
+
+	/* traddr/trsvcid are fixed-width ASCII and need not be NUL-terminated */
+	memcpy(trsvcid_buf, e->trsvcid, strnlen(e->trsvcid, sizeof(e->trsvcid)));
+	memcpy(traddr_buf, e->traddr, strnlen(e->traddr, sizeof(e->traddr)));
+	memcpy(subnqn_buf, e->subnqn, strnlen(e->subnqn, sizeof(e->subnqn)));
 
 	switch (e->trtype) {
 	case NVMF_TRTYPE_RDMA:
@@ -1094,8 +1102,8 @@ nvme_ctrl_t nvmf_connect_disc_entry(nvme_host_t h,
 		switch (e->adrfam) {
 		case NVMF_ADDR_FAMILY_IP4:
 		case NVMF_ADDR_FAMILY_IP6:
-			traddr = e->traddr;
-			trsvcid = e->trsvcid;
+			traddr = traddr_buf;
+			trsvcid = trsvcid_buf;
 			break;
 		default:
 			nvme_msg(h->r, LOG_ERR,
@@ -1108,7 +1116,7 @@ nvme_ctrl_t nvmf_connect_disc_entry(nvme_host_t h,
         case NVMF_TRTYPE_FC:
 		switch (e->adrfam) {
 		case NVMF_ADDR_FAMILY_FC:
-			traddr = e->traddr;
+			traddr = traddr_buf;
 			break;
 		default:
 			nvme_msg(h->r, LOG_ERR,
@@ -1119,7 +1127,7 @@ nvme_ctrl_t nvmf_connect_disc_entry(nvme_host_t h,
 		}
 		break;
 	case NVMF_TRTYPE_LOOP:
-		traddr = strlen(e->traddr) ? e->traddr : NULL;
+		traddr = strlen(traddr_buf) ? traddr_buf : NULL;
 		break;
 	default:
 		nvme_msg(h->r, LOG_ERR, "skipping unsupported transport %d\n",
@@ -1133,7 +1141,7 @@ nvme_ctrl_t nvmf_connect_disc_entry(nvme_host_t h,
 	nvme_msg(h->r, LOG_DEBUG, "lookup ctrl "
 		 "(transport: %s, traddr: %s, trsvcid %s)\n",
 		 transport, traddr, trsvcid);
-	c = nvme_create_ctrl(h->r, e->subnqn, transport, traddr,
+	c = nvme_create_ctrl(h->r, subnqn_buf, transport, traddr,
 			     cfg->host_traddr, cfg->host_iface, trsvcid);
 	if (!c) {
 		nvme_msg(h->r, LOG_DEBUG, "skipping discovery entry, "
@@ -1147,14 +1155,14 @@ nvme_ctrl_t nvmf_connect_disc_entry(nvme_host_t h,
 	case NVME_NQN_CURR:
 		nvme_ctrl_set_discovered(c, true);
 		nvme_ctrl_set_unique_discovery_ctrl(c,
-				strcmp(e->subnqn, NVME_DISC_SUBSYS_NAME));
+				strcmp(subnqn_buf, NVME_DISC_SUBSYS_NAME));
 		break;
 	case NVME_NQN_DISC:
 		if (discover)
 			*discover = true;
 		nvme_ctrl_set_discovery_ctrl(c, true);
 		nvme_ctrl_set_unique_discovery_ctrl(c,
-				strcmp(e->subnqn, NVME_DISC_SUBSYS_NAME));
+				strcmp(subnqn_buf, NVME_DISC_SUBSYS_NAME));
 		break;
 	default:
 		nvme_msg(h->r, LOG_ERR, "unsupported subtype %d\n",
@@ -1345,7 +1353,8 @@ static void sanitize_discovery_log_entry(nvme_root_t r,
 	 * provide 'nn-0x,pn-0x'.
 	 */
 	if (e->trtype == NVMF_TRTYPE_FC) {
-		char *comma = strchr(e->traddr, ',');
+		size_t n = strnlen(e->traddr, sizeof(e->traddr));
+		char *comma = memchr(e->traddr, ',', n);
 
 		if (comma) {
 			nvme_msg(r, LOG_WARNING,
@@ -1381,7 +1390,7 @@ struct nvmf_discovery_log *nvmf_get_discovery_wargs(struct nvme_get_discovery_ar
 
 	c = args->c;
 	r = c->s && c->s->h ? c->s->h->r : NULL;
-	for (int i = 0; i < le64_to_cpu(log->numrec); i++)
+	for (uint64_t i = 0; i < le64_to_cpu(log->numrec); i++)
 		sanitize_discovery_log_entry(r, &log->entries[i]);
 
 	return log;
