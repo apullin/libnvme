@@ -1104,12 +1104,14 @@ enum nvme_mi_aem_handler_next_action aem_handler(nvme_mi_ep_t ep, size_t num_eve
 			assert(fn_data->events[idx]->aessi == e->aessi);
 			assert(fn_data->events[idx]->spec_info_len ==
 				e->spec_info_len);
-			assert(memcmp(fn_data->events[idx]->spec_info,
-				e->spec_info, e->spec_info_len) == 0);
+			if (e->spec_info_len)
+				assert(memcmp(fn_data->events[idx]->spec_info,
+					e->spec_info, e->spec_info_len) == 0);
 			assert(fn_data->events[idx]->vend_spec_info_len ==
 				e->vend_spec_info_len);
-			assert(memcmp(fn_data->events[idx]->vend_spec_info,
-				e->vend_spec_info, e->vend_spec_info_len) == 0);
+			if (e->vend_spec_info_len)
+				assert(memcmp(fn_data->events[idx]->vend_spec_info,
+					e->vend_spec_info, e->vend_spec_info_len) == 0);
 		}
 
 		assert(nvme_mi_aem_get_next_event(ep) == NULL);
