@@ -63,8 +63,6 @@ struct candidate_args {
 };
 typedef bool (*ctrl_match_t)(struct nvme_ctrl *c, struct candidate_args *candidate);
 
-static struct nvme_host *default_host;
-
 static void __nvme_free_host(nvme_host_t h);
 static void __nvme_free_ctrl(nvme_ctrl_t c);
 static int nvme_subsystem_scan_namespace(nvme_root_t r,
@@ -215,7 +213,6 @@ nvme_host_t nvme_default_host(nvme_root_t r)
 
 	nvme_host_set_hostsymname(h, NULL);
 
-	default_host = h;
 	return h;
 }
 
