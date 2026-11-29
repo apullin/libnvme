@@ -2346,12 +2346,14 @@ nvme_ctrl_t nvme_scan_ctrl(nvme_root_t r, const char *name)
 
 void nvme_rescan_ctrl(struct nvme_ctrl *c)
 {
-	nvme_root_t r = c->s && c->s->h ? c->s->h->r : NULL;
-	if (!c->s)
+	nvme_root_t r = c && c->s && c->s->h ? c->s->h->r : NULL;
+
+	if (!c || !c->s || !c->sysfs_dir)
 		return;
 	nvme_ctrl_scan_namespaces(r, c);
 	nvme_ctrl_scan_paths(r, c);
-	nvme_subsystem_scan_namespaces(r, c->s);
+	if (c->s->sysfs_dir)
+		nvme_subsystem_scan_namespaces(r, c->s);
 }
 
 static int nvme_bytes_to_lba(nvme_ns_t n, off_t offset, size_t count,

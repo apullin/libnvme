@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <dirent.h>
+#include <errno.h>
 
 #include "filters.h"
 #include "private.h"
@@ -73,40 +74,47 @@ int nvme_subsys_filter(const struct dirent *d)
 	return 0;
 }
 
+static int nvme_scandir(const char *dir, struct dirent ***ents,
+			int (*filter)(const struct dirent *))
+{
+	if (!dir) {
+		errno = EINVAL;
+		return -1;
+	}
+	return scandir(dir, ents, filter, alphasort);
+}
+
 int nvme_scan_subsystems(struct dirent ***subsys)
 {
-	const char *dir = nvme_subsys_sysfs_dir();
-
-	return scandir(dir, subsys, nvme_subsys_filter, alphasort);
+	return nvme_scandir(nvme_subsys_sysfs_dir(), subsys,
+			    nvme_subsys_filter);
 }
 
 int nvme_scan_subsystem_namespaces(nvme_subsystem_t s, struct dirent ***ns)
 {
-	return scandir(nvme_subsystem_get_sysfs_dir(s), ns,
-		       nvme_namespace_filter, alphasort);
+	return nvme_scandir(s ? nvme_subsystem_get_sysfs_dir(s) : NULL, ns,
+			    nvme_namespace_filter);
 }
 
 int nvme_scan_ctrls(struct dirent ***ctrls)
 {
-	const char *dir = nvme_ctrl_sysfs_dir();
-
-	return scandir(dir, ctrls, nvme_ctrls_filter, alphasort);
+	return nvme_scandir(nvme_ctrl_sysfs_dir(), ctrls, nvme_ctrls_filter);
 }
 
 int nvme_scan_ctrl_namespace_paths(nvme_ctrl_t c, struct dirent ***paths)
 {
-	return scandir(nvme_ctrl_get_sysfs_dir(c), paths,
-		       nvme_paths_filter, alphasort);
+	return nvme_scandir(c ? nvme_ctrl_get_sysfs_dir(c) : NULL, paths,
+			    nvme_paths_filter);
 }
 
-int nvme_scan_ctrl_namespaces(nvme_ctrl_t c, struct dirent ***ns)
+int nvme_scan_ctrl_namespaces(struct nvme_ctrl *c, struct dirent ***ns)
 {
-	return scandir(nvme_ctrl_get_sysfs_dir(c), ns,
-		       nvme_namespace_filter, alphasort);
+	return nvme_scandir(c ? nvme_ctrl_get_sysfs_dir(c) : NULL, ns,
+			    nvme_namespace_filter);
 }
 
 int nvme_scan_ns_head_paths(nvme_ns_head_t head, struct dirent ***paths)
 {
-	return scandir(nvme_ns_head_get_sysfs_dir(head), paths,
-		       nvme_paths_filter, alphasort);
+	return nvme_scandir(head ? nvme_ns_head_get_sysfs_dir(head) : NULL,
+			    paths, nvme_paths_filter);
 }
