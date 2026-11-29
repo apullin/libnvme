@@ -971,10 +971,11 @@ int nvme_mi_admin_identify_partial(nvme_mi_ctrl_t ctrl,
 
 	nvme_mi_admin_init_req(ctrl->ep, &req, &req_hdr, ctrl->id, nvme_admin_identify);
 	req_hdr.cdw1 = cpu_to_le32(args->nsid);
-	req_hdr.cdw10 = cpu_to_le32(args->cntid << 16 | args->cns);
-	req_hdr.cdw11 = cpu_to_le32((args->csi & 0xff) << 24 |
-				    args->cns_specific_id);
-	req_hdr.cdw14 = cpu_to_le32(args->uuidx);
+	req_hdr.cdw10 = cpu_to_le32(NVME_SET(args->cntid, IDENTIFY_CDW10_CNTID) |
+				    NVME_SET(args->cns, IDENTIFY_CDW10_CNS));
+	req_hdr.cdw11 = cpu_to_le32(NVME_SET(args->cns_specific_id, IDENTIFY_CDW11_CNSSPECID) |
+				    NVME_SET(args->csi, IDENTIFY_CDW11_CSI));
+	req_hdr.cdw14 = cpu_to_le32(NVME_SET(args->uuidx, IDENTIFY_CDW14_UUID));
 	req_hdr.dlen = cpu_to_le32(size & 0xffffffff);
 	req_hdr.flags = 0x1;
 	if (offset) {
@@ -1067,17 +1068,17 @@ static int __nvme_mi_admin_get_log(nvme_mi_ctrl_t ctrl,
 	nvme_mi_admin_init_req(ctrl->ep, &req, &req_hdr, ctrl->id,
 		nvme_admin_get_log_page);
 	req_hdr.cdw1 = cpu_to_le32(args->nsid);
-	req_hdr.cdw10 = cpu_to_le32((ndw & 0xffff) << 16 |
-				    ((!final || args->rae) ? 1 : 0) << 15 |
-				    args->lsp << 8 |
-				    (args->lid & 0xff));
-	req_hdr.cdw11 = cpu_to_le32(args->lsi << 16 |
-				    ndw >> 16);
+	req_hdr.cdw10 = cpu_to_le32(NVME_SET(args->lid, LOG_CDW10_LID) |
+				    NVME_SET(args->lsp, LOG_CDW10_LSP) |
+				    NVME_SET(!final || args->rae, LOG_CDW10_RAE) |
+				    NVME_SET(ndw & 0xffff, LOG_CDW10_NUMDL));
+	req_hdr.cdw11 = cpu_to_le32(NVME_SET(ndw >> 16, LOG_CDW11_NUMDU) |
+				    NVME_SET(args->lsi, LOG_CDW11_LSI));
 	req_hdr.cdw12 = cpu_to_le32(log_page_offset & 0xffffffff);
 	req_hdr.cdw13 = cpu_to_le32(log_page_offset >> 32);
-	req_hdr.cdw14 = cpu_to_le32(args->csi << 24 |
-				    (args->ot ? 1 : 0) << 23 |
-				    args->uuidx);
+	req_hdr.cdw14 = cpu_to_le32(NVME_SET(args->uuidx, LOG_CDW14_UUID) |
+				    NVME_SET(!!args->ot, LOG_CDW14_OT) |
+				    NVME_SET(args->csi, LOG_CDW14_CSI));
 	req_hdr.flags = 0x1;
 	req_hdr.dlen = cpu_to_le32(len & 0xffffffff);
 
@@ -1318,10 +1319,10 @@ int nvme_mi_admin_security_send(nvme_mi_ctrl_t ctrl,
 			       nvme_admin_security_send);
 
 	req_hdr.cdw1 = cpu_to_le32(args->nsid);
-	req_hdr.cdw10 = cpu_to_le32(args->secp << 24 |
-				    args->spsp1 << 16 |
-				    args->spsp0 << 8 |
-				    args->nssf);
+	req_hdr.cdw10 = cpu_to_le32(NVME_SET(args->secp, SECURITY_SECP) |
+				    NVME_SET(args->spsp0, SECURITY_SPSP0) |
+				    NVME_SET(args->spsp1, SECURITY_SPSP1) |
+				    NVME_SET(args->nssf, SECURITY_NSSF));
 
 	req_hdr.cdw11 = cpu_to_le32(args->tl);
 
@@ -1365,10 +1366,10 @@ int nvme_mi_admin_security_recv(nvme_mi_ctrl_t ctrl,
 			       nvme_admin_security_recv);
 
 	req_hdr.cdw1 = cpu_to_le32(args->nsid);
-	req_hdr.cdw10 = cpu_to_le32(args->secp << 24 |
-				    args->spsp1 << 16 |
-				    args->spsp0 << 8 |
-				    args->nssf);
+	req_hdr.cdw10 = cpu_to_le32(NVME_SET(args->secp, SECURITY_SECP) |
+				    NVME_SET(args->spsp0, SECURITY_SPSP0) |
+				    NVME_SET(args->spsp1, SECURITY_SPSP1) |
+				    NVME_SET(args->nssf, SECURITY_NSSF));
 
 	req_hdr.cdw11 = cpu_to_le32(args->al);
 
@@ -1412,8 +1413,9 @@ int nvme_mi_admin_get_features(nvme_mi_ctrl_t ctrl,
 			       nvme_admin_get_features);
 
 	req_hdr.cdw1 = cpu_to_le32(args->nsid);
-	req_hdr.cdw10 = cpu_to_le32((args->sel & 0x7) << 8 | args->fid);
-	req_hdr.cdw14 = cpu_to_le32(args->uuidx & 0x7f);
+	req_hdr.cdw10 = cpu_to_le32(NVME_SET(args->fid, FEATURES_CDW10_FID) |
+				    NVME_SET(args->sel, GET_FEATURES_CDW10_SEL));
+	req_hdr.cdw14 = cpu_to_le32(NVME_SET(args->uuidx, FEATURES_CDW14_UUID));
 	req_hdr.cdw11 = cpu_to_le32(args->cdw11);
 
 	nvme_mi_admin_init_resp(&resp, &resp_hdr);
@@ -1561,8 +1563,8 @@ int nvme_mi_admin_ns_mgmt(nvme_mi_ctrl_t ctrl,
 			       nvme_admin_ns_mgmt);
 
 	req_hdr.cdw1 = cpu_to_le32(args->nsid);
-	req_hdr.cdw10 = cpu_to_le32(args->sel & 0xf);
-	req_hdr.cdw11 = cpu_to_le32(args->csi << 24);
+	req_hdr.cdw10 = cpu_to_le32(NVME_SET(args->sel, NAMESPACE_MGMT_CDW10_SEL));
+	req_hdr.cdw11 = cpu_to_le32(NVME_SET(args->csi, NAMESPACE_MGMT_CDW11_CSI));
 
 	if (args->args_size == size_v2) {
 		if (args->data) {
@@ -1610,7 +1612,7 @@ int nvme_mi_admin_ns_attach(nvme_mi_ctrl_t ctrl,
 			       nvme_admin_ns_attach);
 
 	req_hdr.cdw1 = cpu_to_le32(args->nsid);
-	req_hdr.cdw10 = cpu_to_le32(args->sel & 0xf);
+	req_hdr.cdw10 = cpu_to_le32(NVME_SET(args->sel, NAMESPACE_ATTACH_CDW10_SEL));
 	req.data = args->ctrlist;
 	req.data_len = sizeof(*args->ctrlist);
 	req_hdr.dlen = cpu_to_le32(sizeof(*args->ctrlist));
