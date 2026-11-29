@@ -46,15 +46,17 @@ static void format_ip_addr(char *buf, size_t buflen, __u8 *addr)
 
 static bool in_heap(struct nbft_header *header, struct nbft_heap_obj obj)
 {
+	/* Use 64-bit bounds math so 32-bit offset + length cannot wrap */
+	unsigned long long heap_start = le32_to_cpu(header->heap_offset);
+	unsigned long long heap_end = heap_start + le32_to_cpu(header->heap_length);
+	unsigned long long obj_start = le32_to_cpu(obj.offset);
+	unsigned long long obj_end = obj_start + le16_to_cpu(obj.length);
+
 	if (le16_to_cpu(obj.length) == 0)
 		return true;
-	if (le32_to_cpu(obj.offset) < le32_to_cpu(header->heap_offset))
+	if (obj_start < heap_start)
 		return false;
-	if (le32_to_cpu(obj.offset) >
-	    le32_to_cpu(header->heap_offset) + le32_to_cpu(header->heap_length))
-		return false;
-	if (le32_to_cpu(obj.offset) + le16_to_cpu(obj.length) >
-	    le32_to_cpu(header->heap_offset) + le32_to_cpu(header->heap_length))
+	if (obj_end > heap_end)
 		return false;
 	return true;
 }
@@ -100,19 +102,28 @@ static int __get_heap_obj(struct nbft_header *header, const char *filename,
 	*output = (char *)header + le32_to_cpu(obj.offset);
 
 	if (is_string) {
-		if (strnlen(*output, le16_to_cpu(obj.length) + 1) < le16_to_cpu(obj.length))
-			nvme_msg(NULL, LOG_DEBUG,
-				"file %s: string '%s' in descriptor '%s' is shorter (%zd) than specified length (%d)\n",
-				filename, fieldname, descriptorname,
-				strnlen(*output, le16_to_cpu(obj.length) + 1),
-					le16_to_cpu(obj.length));
-		else if (strnlen(*output, le16_to_cpu(obj.length) + 1) >
-			le16_to_cpu(obj.length)) {
+		unsigned long long heap_end =
+			(unsigned long long)le32_to_cpu(header->heap_offset) +
+			le32_to_cpu(header->heap_length);
+		unsigned long long obj_end =
+			(unsigned long long)le32_to_cpu(obj.offset) +
+			le16_to_cpu(obj.length);
+		size_t len = le16_to_cpu(obj.length);
+		/* Avoid reading 1 byte past heap_end when obj sits flush at end-of-heap */
+		size_t max_scan = obj_end < heap_end ? len + 1 : len;
+		size_t slen = strnlen(*output, max_scan);
+
+		if (slen == max_scan) {
 			nvme_msg(NULL, LOG_DEBUG,
 				 "file %s: string '%s' in descriptor '%s' is not zero terminated\n",
 				 filename, fieldname, descriptorname);
 			return -EINVAL;
 		}
+		if (slen < len)
+			nvme_msg(NULL, LOG_DEBUG,
+				"file %s: string '%s' in descriptor '%s' is shorter (%zd) than specified length (%zu)\n",
+				filename, fieldname, descriptorname,
+				slen, len);
 	} else if (le16_to_cpu(obj.length) < min_len) {
 		nvme_msg(NULL, LOG_DEBUG,
 			 "file %s: object '%s' in descriptor '%s' is too short (%d, expected %zu)\n",
@@ -522,52 +533,64 @@ static int read_security(struct nbft_info *nbft,
 	return -EINVAL;
 }
 
-static void read_hfi_descriptors(struct nbft_info *nbft, int num_hfi,
-				 struct nbft_hfi *raw_hfi_array, int hfi_len)
+static int read_hfi_descriptors(struct nbft_info *nbft, int num_hfi,
+				struct nbft_hfi *raw_hfi_array, int hfi_len)
 {
 	int i, cnt;
 
 	nbft->hfi_list = calloc(num_hfi + 1, sizeof(*nbft->hfi_list));
+	if (!nbft->hfi_list)
+		return -ENOMEM;
 	for (i = 0, cnt = 0; i < num_hfi; i++) {
 		if (read_hfi(nbft, &raw_hfi_array[i], &nbft->hfi_list[cnt]) == 0)
 			cnt++;
 	}
+	return 0;
 }
 
-static void read_security_descriptors(struct nbft_info *nbft, int num_sec,
-				      struct nbft_security *raw_sec_array, int sec_len)
+static int read_security_descriptors(struct nbft_info *nbft, int num_sec,
+				     struct nbft_security *raw_sec_array, int sec_len)
 {
 	int i, cnt;
 
 	nbft->security_list = calloc(num_sec + 1, sizeof(*nbft->security_list));
+	if (!nbft->security_list)
+		return -ENOMEM;
 	for (i = 0, cnt = 0; i < num_sec; i++) {
 		if (read_security(nbft, &raw_sec_array[i], &nbft->security_list[cnt]) == 0)
 			cnt++;
 	}
+	return 0;
 }
 
-static void read_discovery_descriptors(struct nbft_info *nbft, int num_disc,
-				       struct nbft_discovery *raw_disc_array, int disc_len)
+static int read_discovery_descriptors(struct nbft_info *nbft, int num_disc,
+				      struct nbft_discovery *raw_disc_array, int disc_len)
 {
 	int i, cnt;
 
 	nbft->discovery_list = calloc(num_disc + 1, sizeof(*nbft->discovery_list));
+	if (!nbft->discovery_list)
+		return -ENOMEM;
 	for (i = 0, cnt = 0; i < num_disc; i++) {
 		if (read_discovery(nbft, &raw_disc_array[i], &nbft->discovery_list[cnt]) == 0)
 			cnt++;
 	}
+	return 0;
 }
 
-static void read_ssns_descriptors(struct nbft_info *nbft, int num_ssns,
-				  struct nbft_ssns *raw_ssns_array, int ssns_len)
+static int read_ssns_descriptors(struct nbft_info *nbft, int num_ssns,
+				 struct nbft_ssns *raw_ssns_array, int ssns_len)
 {
 	int i, cnt;
 
 	nbft->subsystem_ns_list = calloc(num_ssns + 1, sizeof(*nbft->subsystem_ns_list));
+	if (!nbft->subsystem_ns_list)
+		return -ENOMEM;
 	for (i = 0, cnt = 0; i < num_ssns; i++) {
 		if (read_ssns(nbft, &raw_ssns_array[i], &nbft->subsystem_ns_list[cnt]) == 0)
 			cnt++;
 	}
+	return 0;
 }
 
 /**
@@ -579,13 +602,13 @@ static void read_ssns_descriptors(struct nbft_info *nbft, int num_ssns,
 static int parse_raw_nbft(struct nbft_info *nbft)
 {
 	__u8 *raw_nbft = nbft->raw_nbft;
-	int raw_nbft_size = nbft->raw_nbft_size;
+	ssize_t raw_nbft_size = nbft->raw_nbft_size;
 
 	struct nbft_header *header;
 	struct nbft_control *control;
 	struct nbft_host *host;
 
-	verify(raw_nbft_size >= sizeof(struct nbft_header) + sizeof(struct nbft_control),
+	verify(raw_nbft_size >= (ssize_t)(sizeof(struct nbft_header) + sizeof(struct nbft_control)),
 	       "table is too short");
 	verify(csum(raw_nbft, raw_nbft_size) == 0, "invalid checksum");
 
@@ -595,11 +618,13 @@ static int parse_raw_nbft(struct nbft_info *nbft)
 	header = (struct nbft_header *)raw_nbft;
 
 	verify(strncmp(header->signature, NBFT_HEADER_SIG, 4) == 0, "invalid signature");
-	verify(le32_to_cpu(header->length) <= raw_nbft_size, "length in header exceeds table length");
+	verify(le32_to_cpu(header->length) <= (size_t)raw_nbft_size,
+	       "length in header exceeds table length");
 	verify(header->major_revision == 1, "unsupported major revision");
 	verify(header->minor_revision == 0, "unsupported minor revision");
-	verify(le32_to_cpu(header->heap_length) + le32_to_cpu(header->heap_offset) <=
-	       le32_to_cpu(header->length), "heap exceeds table length");
+	verify((unsigned long long)le32_to_cpu(header->heap_length) +
+	       le32_to_cpu(header->heap_offset) <= le32_to_cpu(header->length),
+	       "heap exceeds table length");
 
 	/*
 	 * control
@@ -614,9 +639,9 @@ static int parse_raw_nbft(struct nbft_info *nbft)
 	/*
 	 * host
 	 */
-	verify(le32_to_cpu(control->hdesc.offset) + sizeof(struct nbft_host) <=
-	       le32_to_cpu(header->length) &&
-	       le32_to_cpu(control->hdesc.offset) >= sizeof(struct nbft_host),
+	verify((unsigned long long)le32_to_cpu(control->hdesc.offset) +
+	       sizeof(struct nbft_host) <= le32_to_cpu(header->length) &&
+	       le32_to_cpu(control->hdesc.offset) >= sizeof(struct nbft_header),
 	       "host descriptor offset/length is invalid");
 	host = (struct nbft_host *)(raw_nbft + le32_to_cpu(control->hdesc.offset));
 
@@ -627,6 +652,7 @@ static int parse_raw_nbft(struct nbft_info *nbft)
 		return -EINVAL;
 	nbft->host.host_id_configured = host->flags & NBFT_HOST_HOSTID_CONFIGURED;
 	nbft->host.host_nqn_configured = host->flags & NBFT_HOST_HOSTNQN_CONFIGURED;
+	nbft->host.primary = (host->flags & NBFT_HOST_PRIMARY_ADMIN_MASK) >> 3;
 
 	/*
 	 * HFI
@@ -639,8 +665,9 @@ static int parse_raw_nbft(struct nbft_info *nbft)
 		       le32_to_cpu(header->length),
 		       "invalid hfi descriptor list offset");
 		raw_hfi_array = (struct nbft_hfi *)(raw_nbft + le32_to_cpu(control->hfio));
-		read_hfi_descriptors(nbft, control->num_hfi, raw_hfi_array,
-				     le16_to_cpu(control->hfil));
+		if (read_hfi_descriptors(nbft, control->num_hfi, raw_hfi_array,
+					 le16_to_cpu(control->hfil)))
+			return -ENOMEM;
 	}
 
 	/*
@@ -655,9 +682,10 @@ static int parse_raw_nbft(struct nbft_info *nbft)
 		       "invalid security profile desciptor list offset");
 		raw_security_array = (struct nbft_security *)(raw_nbft +
 				     le32_to_cpu(control->seco));
-		read_security_descriptors(nbft, control->num_sec,
-					  raw_security_array,
-					  le16_to_cpu(control->secl));
+		if (read_security_descriptors(nbft, control->num_sec,
+					      raw_security_array,
+					      le16_to_cpu(control->secl)))
+			return -ENOMEM;
 	}
 
 	/*
@@ -672,8 +700,10 @@ static int parse_raw_nbft(struct nbft_info *nbft)
 		       "invalid discovery profile descriptor list offset");
 		raw_discovery_array = (struct nbft_discovery *)(raw_nbft +
 				      le32_to_cpu(control->disco));
-		read_discovery_descriptors(nbft, control->num_disc, raw_discovery_array,
-					   le16_to_cpu(control->discl));
+		if (read_discovery_descriptors(nbft, control->num_disc,
+					       raw_discovery_array,
+					       le16_to_cpu(control->discl)))
+			return -ENOMEM;
 	}
 
 	/*
@@ -688,8 +718,9 @@ static int parse_raw_nbft(struct nbft_info *nbft)
 		       "invalid subsystem namespace descriptor list offset");
 		raw_ssns_array = (struct nbft_ssns *)(raw_nbft +
 				 le32_to_cpu(control->ssnso));
-		read_ssns_descriptors(nbft, control->num_ssns, raw_ssns_array,
-				      le16_to_cpu(control->ssnsl));
+		if (read_ssns_descriptors(nbft, control->num_ssns, raw_ssns_array,
+					  le16_to_cpu(control->ssnsl)))
+			return -ENOMEM;
 	}
 
 	return 0;
@@ -701,6 +732,9 @@ void nvme_nbft_free(struct nbft_info *nbft)
 	struct nbft_info_security **sec;
 	struct nbft_info_discovery **disc;
 	struct nbft_info_subsystem_ns **ns;
+
+	if (!nbft)
+		return;
 
 	for (hfi = nbft->hfi_list; hfi && *hfi; hfi++)
 		free(*hfi);
@@ -724,8 +758,9 @@ void nvme_nbft_free(struct nbft_info *nbft)
 int nvme_nbft_read(struct nbft_info **nbft, const char *filename)
 {
 	__u8 *raw_nbft = NULL;
-	size_t raw_nbft_size;
+	size_t raw_nbft_size, nread;
 	FILE *raw_nbft_fp = NULL;
+	long pos;
 	int i;
 
 	/*
@@ -748,7 +783,15 @@ int nvme_nbft_read(struct nbft_info **nbft, const char *filename)
 		return 1;
 	}
 
-	raw_nbft_size = ftell(raw_nbft_fp);
+	pos = ftell(raw_nbft_fp);
+	if (pos <= 0) {
+		nvme_msg(NULL, LOG_ERR, "Failed to determine size of %s\n",
+			 filename);
+		fclose(raw_nbft_fp);
+		errno = EINVAL;
+		return 1;
+	}
+	raw_nbft_size = (size_t)pos;
 	rewind(raw_nbft_fp);
 
 	raw_nbft = malloc(raw_nbft_size);
@@ -759,8 +802,8 @@ int nvme_nbft_read(struct nbft_info **nbft, const char *filename)
 		return 1;
 	}
 
-	i = fread(raw_nbft, sizeof(*raw_nbft), raw_nbft_size, raw_nbft_fp);
-	if (i != raw_nbft_size) {
+	nread = fread(raw_nbft, sizeof(*raw_nbft), raw_nbft_size, raw_nbft_fp);
+	if (nread != raw_nbft_size) {
 		nvme_msg(NULL, LOG_ERR, "Failed to read from %s: %s\n",
 			 filename, strerror(errno));
 		fclose(raw_nbft_fp);
@@ -784,10 +827,18 @@ int nvme_nbft_read(struct nbft_info **nbft, const char *filename)
 	(*nbft)->filename = strdup(filename);
 	(*nbft)->raw_nbft = raw_nbft;
 	(*nbft)->raw_nbft_size = raw_nbft_size;
+	if (!(*nbft)->filename) {
+		nvme_nbft_free(*nbft);
+		*nbft = NULL;
+		errno = ENOMEM;
+		return 1;
+	}
 
 	if (parse_raw_nbft(*nbft)) {
 		nvme_msg(NULL, LOG_ERR, "Failed to parse %s\n", filename);
+		/* Clear *nbft on error so callers cannot observe a freed pointer */
 		nvme_nbft_free(*nbft);
+		*nbft = NULL;
 		errno = EINVAL;
 		return 1;
 	}
