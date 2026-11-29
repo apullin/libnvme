@@ -1262,10 +1262,10 @@ static struct nvmf_discovery_log *nvme_discovery_log(
 		 * numrec comes from the (unauthenticated) discovery
 		 * controller and is used to compute the log page buffer
 		 * size. Reject counts so large that the size computation
-		 * would wrap, which would result in a buffer smaller than
-		 * the number of entries that get processed below.
+		 * would wrap or truncate __u32 log_args.len.
 		 */
-		if (numrec > (SIZE_MAX - sizeof(*log)) / sizeof(*log->entries)) {
+		if (numrec > MIN(SIZE_MAX - sizeof(*log), (size_t)UINT32_MAX) /
+			     sizeof(*log->entries)) {
 			nvme_msg(r, LOG_ERR,
 				 "%s: invalid number of discovery log records %"
 				 PRIu64 "\n", name, numrec);
