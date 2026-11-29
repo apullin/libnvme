@@ -1506,6 +1506,7 @@ static int __nvme_mi_admin_set_features(nvme_mi_ctrl_t ctrl, __u8 fid, __u32 cdw
 {
 	struct nvme_set_features_args args = {
 		.args_size = sizeof(args),
+		.fid = fid,
 		.nsid = NVME_NSID_NONE,
 		.cdw11 = cdw11,
 		.cdw12 = 0,
