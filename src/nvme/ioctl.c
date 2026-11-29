@@ -1812,7 +1812,7 @@ int nvme_directive_recv(struct nvme_directive_recv_args *args)
 
 int nvme_capacity_mgmt(struct nvme_capacity_mgmt_args *args)
 {
-	__u32 cdw10 = args->op | args->element_id << 16;
+	__u32 cdw10 = args->op | (__u32)args->element_id << 16;
 
         struct nvme_passthru_cmd cmd = {
 		.opcode		= nvme_admin_capacity_mgmt,
@@ -2068,9 +2068,9 @@ int nvme_io(struct nvme_io_args *args, __u8 opcode)
 
 	cdw10 = args->slba & 0xffffffff;
 	cdw11 = args->slba >> 32;
-	cdw12 = args->nlb | (args->control << 16);
-	cdw13 = args->dsm | (args->dspec << 16);
-	cdw15 = args->apptag | (args->appmask << 16);
+	cdw12 = args->nlb | ((__u32)args->control << 16);
+	cdw13 = args->dsm | ((__u32)args->dspec << 16);
+	cdw15 = args->apptag | ((__u32)args->appmask << 16);
 
 	if (args->args_size == size_v1) {
 		cdw2 = (args->storage_tag >> 32) & 0xffff;
@@ -2140,8 +2140,9 @@ int nvme_copy(struct nvme_copy_args *args)
 
 	cdw12 = ((args->nr - 1) & 0xff) | ((args->format & 0xf) <<  8) |
 		((args->prinfor & 0xf) << 12) | ((args->dtype & 0xf) << 20) |
-		((args->prinfow & 0xf) << 26) | ((args->fua & 0x1) << 30) |
-		((args->lr & 0x1) << 31);
+		((__u32)(args->prinfow & 0xf) << 26) |
+		((__u32)(args->fua & 0x1) << 30) |
+		((__u32)(args->lr & 0x1) << 31);
 
 	if (args->args_size == size_v1) {
 		cdw3 = 0;
@@ -2169,9 +2170,9 @@ int nvme_copy(struct nvme_copy_args *args)
 		.cdw10          = args->sdlba & 0xffffffff,
 		.cdw11          = args->sdlba >> 32,
 		.cdw12          = cdw12,
-		.cdw13		= (args->dspec & 0xffff) << 16,
+		.cdw13		= ((__u32)args->dspec & 0xffff) << 16,
 		.cdw14          = cdw14,
-		.cdw15		= (args->lbatm << 16) | args->lbat,
+		.cdw15		= ((__u32)args->lbatm << 16) | args->lbat,
 		.timeout_ms	= args->timeout,
 	};
 
@@ -2212,7 +2213,7 @@ int nvme_resv_register(struct nvme_resv_register_args *args)
 	};
 	__u32 cdw10 = (args->rrega & 0x7) |
 		(args->iekey ? 1 << 3 : 0) |
-		(args->cptpl << 30);
+		((__u32)(args->cptpl & 0x3) << 30);
 
 	struct nvme_passthru_cmd cmd = {
 		.opcode		= nvme_cmd_resv_register,
@@ -2274,7 +2275,7 @@ int nvme_resv_report(struct nvme_resv_report_args *args)
 
 int nvme_io_mgmt_recv(struct nvme_io_mgmt_recv_args *args)
 {
-	__u32 cdw10 = args->mo | (args->mos << 16);
+	__u32 cdw10 = (args->mo & 0xff) | ((__u32)args->mos << 16);
 	__u32 cdw11 = (args->data_len >> 2) - 1;
 
 	struct nvme_passthru_cmd cmd = {
@@ -2297,7 +2298,7 @@ int nvme_io_mgmt_recv(struct nvme_io_mgmt_recv_args *args)
 
 int nvme_io_mgmt_send(struct nvme_io_mgmt_send_args *args)
 {
-	__u32 cdw10 = args->mo | (args->mos << 16);
+	__u32 cdw10 = (args->mo & 0xff) | ((__u32)args->mos << 16);
 
 	struct nvme_passthru_cmd cmd = {
 		.opcode		= nvme_cmd_io_mgmt_send,
@@ -2383,8 +2384,8 @@ int nvme_zns_append(struct nvme_zns_append_args *args)
 
 	cdw10 = args->zslba & 0xffffffff;
 	cdw11 = args->zslba >> 32;
-	cdw12 = args->nlb | (args->control << 16);
-	cdw15 = args->lbat | (args->lbatm << 16);
+	cdw12 = args->nlb | ((__u32)args->control << 16);
+	cdw15 = args->lbat | ((__u32)args->lbatm << 16);
 
 	if (args->args_size == size_v1) {
 		cdw3 = 0;
