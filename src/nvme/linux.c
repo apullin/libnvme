@@ -328,7 +328,7 @@ int nvme_get_telemetry_log(int fd, bool create, bool ctrl, bool rae, size_t max_
 		errno = ENOENT;
 		return -1;
 	}
-	if (dalb > (SIZE_MAX / xfer) - 1) {
+	if (dalb > (MIN(SIZE_MAX, (size_t)UINT32_MAX) / xfer) - 1) {
 		errno = EOVERFLOW;
 		return -1;
 	}
