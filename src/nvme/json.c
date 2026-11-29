@@ -486,8 +486,9 @@ static void json_dump_ctrl(struct json_object *ctrl_array, nvme_ctrl_t c)
 		json_object_object_add(ctrl_obj, "name",
 				       json_object_new_string(name));
 	transport = nvme_ctrl_get_transport(c);
-	json_object_object_add(ctrl_obj, "transport",
-			       json_object_new_string(transport));
+	if (transport)
+		json_object_object_add(ctrl_obj, "transport",
+				       json_object_new_string(transport));
 	value = nvme_ctrl_get_traddr(c);
 	if (value)
 		json_object_object_add(ctrl_obj, "traddr",
@@ -518,7 +519,7 @@ static void json_dump_ctrl(struct json_object *ctrl_array, nvme_ctrl_t c)
 	JSON_INT_OPTION(cfg, ctrl_obj, queue_size, 0);
 	JSON_INT_OPTION(cfg, ctrl_obj, keep_alive_tmo, 0);
 	JSON_INT_OPTION(cfg, ctrl_obj, reconnect_delay, 0);
-	if (strcmp(transport, "loop")) {
+	if (!transport || strcmp(transport, "loop")) {
 		JSON_INT_OPTION(cfg, ctrl_obj, ctrl_loss_tmo,
 				NVMF_DEF_CTRL_LOSS_TMO);
 		JSON_INT_OPTION(cfg, ctrl_obj, fast_io_fail_tmo, 0);
@@ -528,7 +529,7 @@ static void json_dump_ctrl(struct json_object *ctrl_array, nvme_ctrl_t c)
 	JSON_BOOL_OPTION(cfg, ctrl_obj, disable_sqflow);
 	JSON_BOOL_OPTION(cfg, ctrl_obj, hdr_digest);
 	JSON_BOOL_OPTION(cfg, ctrl_obj, data_digest);
-	if (!strcmp(transport, "tcp")) {
+	if (transport && !strcmp(transport, "tcp")) {
 		JSON_BOOL_OPTION(cfg, ctrl_obj, tls);
 
 		value = nvme_ctrl_get_keyring(c);
@@ -568,7 +569,8 @@ static unsigned int json_dump_subsys_multipath(nvme_subsystem_t s,
 		ns_obj = json_object_new_object();
 		json_object_object_add(ns_obj, "nsid",
 				json_object_new_int(nvme_ns_get_nsid(n)));
-		json_object_object_add(ns_obj, "name",
+		if (nvme_ns_get_name(n))
+			json_object_object_add(ns_obj, "name",
 				json_object_new_string(nvme_ns_get_name(n)));
 
 		path_array = json_object_new_array();
@@ -578,12 +580,15 @@ static unsigned int json_dump_subsys_multipath(nvme_subsystem_t s,
 			nvme_ctrl_t c;
 
 			path_obj = json_object_new_object();
-			json_object_object_add(path_obj, "path",
-				json_object_new_string(nvme_path_get_name(p)));
-			json_object_object_add(path_obj, "ANAState",
-				json_object_new_string(nvme_path_get_ana_state(p)));
-			json_object_object_add(path_obj, "NUMANodes",
-				json_object_new_string(nvme_path_get_numa_nodes(p)));
+			if (nvme_path_get_name(p))
+				json_object_object_add(path_obj, "path",
+					json_object_new_string(nvme_path_get_name(p)));
+			if (nvme_path_get_ana_state(p))
+				json_object_object_add(path_obj, "ANAState",
+					json_object_new_string(nvme_path_get_ana_state(p)));
+			if (nvme_path_get_numa_nodes(p))
+				json_object_object_add(path_obj, "NUMANodes",
+					json_object_new_string(nvme_path_get_numa_nodes(p)));
 			json_object_object_add(path_obj, "qdepth",
 				json_object_new_int(nvme_path_get_queue_depth(p)));
 
@@ -614,8 +619,9 @@ static void json_dump_subsys_non_multipath(nvme_subsystem_t s,
 			ns_obj = json_object_new_object();
 			json_object_object_add(ns_obj, "nsid",
 				json_object_new_int(nvme_ns_get_nsid(n)));
-			json_object_object_add(ns_obj, "name",
-				json_object_new_string(nvme_ns_get_name(n)));
+			if (nvme_ns_get_name(n))
+				json_object_object_add(ns_obj, "name",
+					json_object_new_string(nvme_ns_get_name(n)));
 
 			ctrl_array = json_object_new_array();
 			json_dump_ctrl(ctrl_array, c);
@@ -631,11 +637,15 @@ static void json_dump_subsys(struct json_object *subsys_array,
 {
 	struct json_object *subsys_obj = json_object_new_object();
 	struct json_object *ns_array;
+	const char *name = nvme_subsystem_get_name(s);
+	const char *nqn = nvme_subsystem_get_nqn(s);
 
-	json_object_object_add(subsys_obj, "name",
-			       json_object_new_string(nvme_subsystem_get_name(s)));
-	json_object_object_add(subsys_obj, "nqn",
-			       json_object_new_string(nvme_subsystem_get_nqn(s)));
+	if (name && strlen(name))
+		json_object_object_add(subsys_obj, "name",
+				       json_object_new_string(name));
+	if (nqn)
+		json_object_object_add(subsys_obj, "nqn",
+				       json_object_new_string(nqn));
 
 	ns_array = json_object_new_array();
 	if (!json_dump_subsys_multipath(s, ns_array))
@@ -662,8 +672,9 @@ int json_dump_tree(nvme_root_t r)
 		const char *hostid, *dhchap_key;
 
 		host_obj = json_object_new_object();
-		json_object_object_add(host_obj, "hostnqn",
-				       json_object_new_string(nvme_host_get_hostnqn(h)));
+		if (nvme_host_get_hostnqn(h))
+			json_object_object_add(host_obj, "hostnqn",
+					       json_object_new_string(nvme_host_get_hostnqn(h)));
 		hostid = nvme_host_get_hostid(h);
 		if (hostid)
 			json_object_object_add(host_obj, "hostid",
