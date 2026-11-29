@@ -135,7 +135,8 @@ test_meson() {
 
     if [ "${use_valgrind:-0}" -eq 1 ]; then
         if command -v valgrind >/dev/null 2>&1; then
-            args+=(--wrapper valgrind)
+            export PYTHONMALLOC=malloc
+            args+=(--wrapper "valgrind --error-exitcode=1")
         else
             echo "Warning: valgrind requested but not found; running without it." >&2
         fi
