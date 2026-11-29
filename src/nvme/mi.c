@@ -789,7 +789,7 @@ int nvme_mi_admin_xfer(nvme_mi_ctrl_t ctrl,
 	}
 
 	/* we only have 32 bits of offset */
-	if (resp_data_offset > 0xffffffff) {
+	if (resp_data_offset < 0 || (uint64_t)resp_data_offset > 0xffffffff) {
 		errno = EINVAL;
 		return -1;
 	}
@@ -1039,7 +1039,7 @@ int nvme_mi_control(nvme_mi_ep_t ep, __u8 opcode,
  * */
 static int __nvme_mi_admin_get_log(nvme_mi_ctrl_t ctrl,
 				   const struct nvme_get_log_args *args,
-				   off_t offset, size_t *lenp, bool final)
+				   size_t offset, size_t *lenp, bool final)
 {
 	__u64 log_page_offset = args->lpo + offset;
 	struct nvme_mi_admin_resp_hdr resp_hdr;
@@ -1058,7 +1058,7 @@ static int __nvme_mi_admin_get_log(nvme_mi_ctrl_t ctrl,
 		return -1;
 	}
 
-	if (offset < 0 || offset >= args->len || offset + len > args->len) {
+	if (offset >= args->len || len > args->len - offset) {
 		errno = EINVAL;
 		return -1;
 	}
@@ -1101,10 +1101,15 @@ int nvme_mi_admin_get_log_page(nvme_mi_ctrl_t ctrl, __u32 xfer_size,
 			       struct nvme_get_log_args *args)
 {
 	const size_t max_xfer_size = xfer_size;
-	off_t xfer_offset;
+	size_t xfer_offset;
 	int rc = 0;
 
 	if (args->args_size < sizeof(*args)) {
+		errno = EINVAL;
+		return -1;
+	}
+
+	if (!max_xfer_size && args->len) {
 		errno = EINVAL;
 		return -1;
 	}
@@ -1118,12 +1123,12 @@ int nvme_mi_admin_get_log_page(nvme_mi_ctrl_t ctrl, __u32 xfer_size,
 		size_t xfered_size, cur_xfer_size = max_xfer_size;
 		bool final;
 
-		if (xfer_offset + cur_xfer_size > args->len)
+		if (cur_xfer_size > args->len - xfer_offset)
 			cur_xfer_size = args->len - xfer_offset;
 
 		xfered_size = cur_xfer_size;
 
-		final = xfer_offset + cur_xfer_size >= args->len;
+		final = cur_xfer_size >= args->len - xfer_offset;
 
 		/* xfered_size is used as both input and output parameter */
 		rc = __nvme_mi_admin_get_log(ctrl, args, xfer_offset,
