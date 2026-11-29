@@ -908,7 +908,7 @@ static void check_aem_sync_message(struct nvme_mi_aem_enabled_map *expected_mask
 
 	assert(list->hdr.numaes == count);
 	assert(list->hdr.aeslhl == sizeof(struct nvme_mi_aem_supported_list));
-	assert(list->hdr.aest == list->hdr.aeslhl +
+	assert(le16_to_cpu(list->hdr.aest) == list->hdr.aeslhl +
 		count * sizeof(struct nvme_mi_aem_supported_item));
 
 	struct nvme_mi_aem_supported_item *item =
@@ -978,13 +978,14 @@ static int aem_rcv_enable_fn(struct test_peer *peer, void *buf, size_t len, int 
 			}
 		}
 
-		list_hdr->aest = list_hdr->aeslhl +
+		__u16 aest = list_hdr->aeslhl +
 			list_hdr->numaes * sizeof(struct nvme_mi_aem_supported_item);
 		if (fn_data->fc == AEM_FC_BAD_GET_CONFIG_TOTAL_LEN)
-			list_hdr->aest--;//Shrink
+			aest--;
 
+		list_hdr->aest = cpu_to_le16(aest);
 		test_peer.tx_buf_len =
-			sizeof(struct nvme_mi_mi_resp_hdr) + list_hdr->aest;
+			sizeof(struct nvme_mi_mi_resp_hdr) + aest;
 		if (fn_data->fc == AEM_FC_BAD_GET_CONFIG_BUFFER_LEN)
 			test_peer.tx_buf_len--;
 

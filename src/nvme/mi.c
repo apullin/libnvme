@@ -9,7 +9,7 @@
 #include <errno.h>
 #include <stddef.h>
 #include <stdlib.h>
-#include <stdlib.h>
+#include <string.h>
 #include <stdio.h>
 #include <time.h>
 #include <unistd.h>
@@ -272,9 +272,10 @@ static void nvme_mi_insert_delay(struct nvme_mi_ep *ep)
 		return;
 
 	/* calculate earliest next command time */
-	next.tv_nsec = ep->last_resp_time.tv_nsec + ep->inter_command_us * 1000;
-	next.tv_sec = ep->last_resp_time.tv_sec;
-	if (next.tv_nsec > nsec_per_sec) {
+	next.tv_sec = ep->last_resp_time.tv_sec + ep->inter_command_us / 1000000;
+	next.tv_nsec = ep->last_resp_time.tv_nsec +
+		       (long)(ep->inter_command_us % 1000000) * 1000;
+	if (next.tv_nsec >= nsec_per_sec) {
 		next.tv_nsec -= nsec_per_sec;
 		next.tv_sec += 1;
 	}
@@ -365,7 +366,7 @@ __u16 nvme_mi_ctrl_id(nvme_mi_ctrl_t ctrl)
 
 int nvme_mi_scan_ep(nvme_mi_ep_t ep, bool force_rescan)
 {
-	struct nvme_ctrl_list list;
+	struct nvme_ctrl_list list = { 0 };
 	unsigned int i, n_ctrl;
 	int rc;
 
@@ -374,6 +375,7 @@ int nvme_mi_scan_ep(nvme_mi_ep_t ep, bool force_rescan)
 			struct nvme_mi_ctrl *ctrl, *tmp;
 			nvme_mi_for_each_ctrl_safe(ep, ctrl, tmp)
 				nvme_mi_close_ctrl(ctrl);
+			ep->controllers_scanned = false;
 		} else {
 			return 0;
 		}
@@ -396,8 +398,10 @@ int nvme_mi_scan_ep(nvme_mi_ep_t ep, bool force_rescan)
 		id = le16_to_cpu(list.identifier[i]);
 
 		ctrl = nvme_mi_init_ctrl(ep, id);
-		if (!ctrl)
-			break;
+		if (!ctrl) {
+			errno = ENOMEM;
+			return -1;
+		}
 	}
 
 	ep->controllers_scanned = true;
@@ -682,7 +686,7 @@ static int nvme_mi_admin_parse_status(struct nvme_mi_resp *resp, __u32 *result)
 	 */
 
 	if (resp->hdr_len < sizeof(*resp_hdr)) {
-		errno = -EPROTO;
+		errno = EPROTO;
 		return -1;
 	}
 	resp_hdr = (struct nvme_mi_msg_resp *)resp->hdr;
@@ -724,7 +728,7 @@ static int nvme_mi_control_parse_status(struct nvme_mi_resp *resp, __u16 *cpsr)
 	struct nvme_mi_control_resp *control_resp;
 
 	if (resp->hdr_len < sizeof(*control_resp)) {
-		errno = -EPROTO;
+		errno = EPROTO;
 		return -1;
 	}
 	control_resp = (struct nvme_mi_control_resp *)resp->hdr;
@@ -959,7 +963,8 @@ int nvme_mi_admin_identify_partial(nvme_mi_ctrl_t ctrl,
 		return -1;
 	}
 
-	if (!size || size > 0xffffffff) {
+	if (!size || offset < 0 || size > NVME_IDENTIFY_DATA_SIZE ||
+	    (unsigned long long)offset + size > NVME_IDENTIFY_DATA_SIZE) {
 		errno = EINVAL;
 		return -1;
 	}
@@ -1906,16 +1911,29 @@ int nvme_mi_mi_read_mi_data_port(nvme_mi_ep_t ep, __u8 portid,
 int nvme_mi_mi_read_mi_data_ctrl_list(nvme_mi_ep_t ep, __u8 start_ctrlid,
 				       struct nvme_ctrl_list *list)
 {
+	unsigned int n_ctrl;
 	size_t len;
 	__u32 cdw0;
 	int rc;
 
-	cdw0 = ((__u8)nvme_mi_dtyp_ctrl_list << 24) | (start_ctrlid << 16);
+	memset(list, 0, sizeof(*list));
+	cdw0 = ((__u32)nvme_mi_dtyp_ctrl_list << 24) | ((__u32)start_ctrlid << 16);
 	len = sizeof(*list);
 
 	rc = nvme_mi_read_data(ep, cdw0, list, &len);
 	if (rc)
 		return rc;
+
+	if (len < sizeof(list->num)) {
+		errno = EPROTO;
+		return -1;
+	}
+	n_ctrl = le16_to_cpu(list->num);
+	if (n_ctrl > NVME_ID_CTRL_LIST_MAX ||
+	    len < sizeof(list->num) + n_ctrl * sizeof(list->identifier[0])) {
+		errno = EPROTO;
+		return -1;
+	}
 
 	return 0;
 }
@@ -1927,7 +1945,7 @@ int nvme_mi_mi_read_mi_data_ctrl(nvme_mi_ep_t ep, __u16 ctrl_id,
 	__u32 cdw0;
 	int rc;
 
-	cdw0 = ((__u8)nvme_mi_dtyp_ctrl_info << 24) | cpu_to_le16(ctrl_id);
+	cdw0 = ((__u32)nvme_mi_dtyp_ctrl_info << 24) | ctrl_id;
 	len = sizeof(*ctrl);
 
 	rc = nvme_mi_read_data(ep, cdw0, ctrl, &len);
@@ -1953,7 +1971,7 @@ int nvme_mi_mi_subsystem_health_status_poll(nvme_mi_ep_t ep, bool clear,
 
 	nvme_mi_mi_init_req(ep, &req, &req_hdr, 0,
 		nvme_mi_mi_opcode_subsys_health_status_poll);
-	req_hdr.cdw1 = (clear ? 1 : 0) << 31;
+	req_hdr.cdw1 = cpu_to_le32((clear ? 1U : 0U) << 31);
 
 	memset(&resp, 0, sizeof(resp));
 	resp.hdr = &resp_hdr.hdr;
@@ -2316,10 +2334,17 @@ const char *nvme_mi_status_to_string(int status)
 {
 	const char *s = "Unknown status";
 
-	if (status < ARRAY_SIZE(mi_status) && mi_status[status])
-                s = mi_status[status];
+	if (status < 0)
+		return strerror(errno);
 
-        return s;
+	/* Strip the NVME_STATUS_TYPE_MI tag before indexing mi_status[] */
+	if (nvme_status_get_type(status) == NVME_STATUS_TYPE_MI)
+		status = nvme_status_get_value(status);
+
+	if ((size_t)status < ARRAY_SIZE(mi_status) && mi_status[status])
+		s = mi_status[status];
+
+	return s;
 }
 
 bool nvme_mi_aem_aeei_get_aee(__le16 aeei)
@@ -2394,6 +2419,12 @@ void nvme_mi_aem_aeolli_set_aeoltl(struct nvme_mi_aem_occ_list_hdr *hdr, __u32 a
 
 static int validate_enabled_list(struct nvme_mi_aem_supported_list *list, size_t len)
 {
+	__u16 aest;
+
+	if (len < sizeof(struct nvme_mi_aem_supported_list)) {
+		errno = EPROTO;
+		return -1;
+	}
 	if (list->hdr.aeslver != 0) {
 		errno = EPROTO;
 		return -1;
@@ -2402,78 +2433,84 @@ static int validate_enabled_list(struct nvme_mi_aem_supported_list *list, size_t
 		errno = EPROTO;
 		return -1;
 	}
-	if (list->hdr.aest > len ||
-		list->hdr.aest !=
-		list->hdr.aeslhl + list->hdr.numaes * sizeof(struct nvme_mi_aem_supported_item)) {
+	aest = le16_to_cpu(list->hdr.aest);
+	if (aest > len ||
+	    aest != list->hdr.aeslhl +
+		    list->hdr.numaes * sizeof(struct nvme_mi_aem_supported_item)) {
 		errno = EPROTO;
 		return -1;
 	}
 	return 0;
 }
+
 static int validate_occ_list_update_ctx(
-							struct nvme_mi_aem_occ_list_hdr *occ_header,
-							size_t len,
-							struct nvme_mi_aem_ctx *ctx,
-							bool check_generation_num)
+	struct nvme_mi_aem_occ_list_hdr *occ_header,
+	size_t len,
+	struct nvme_mi_aem_ctx *ctx,
+	bool check_generation_num)
 {
-	//Make sure header fields have valid data
+	__u32 aeoltl;
+	int next_gen;
+
+	/* Make sure header fields have valid data */
 	if (len < sizeof(*occ_header)) {
 		errno = EPROTO;
 		goto err_cleanup;
-	} else if (occ_header->aelver != 0 ||
-			   occ_header->aeolhl != sizeof(*occ_header)) {
-		//Make sure header is the right version and length
+	}
+	if (occ_header->aelver != 0 ||
+	    occ_header->aeolhl != sizeof(*occ_header)) {
 		errno = EPROTO;
 		goto err_cleanup;
-	} else if (nvme_mi_aem_aeolli_get_aeoltl(occ_header->aeolli) > len) {
-		//Full length is bigger than the data that was received
+	}
+	aeoltl = nvme_mi_aem_aeolli_get_aeoltl(occ_header->aeolli);
+	if (aeoltl > len || aeoltl < occ_header->aeolhl) {
 		errno = EPROTO;
 		goto err_cleanup;
-	} else if (check_generation_num &&
-		ctx->last_generation_num ==
-			(int) nvme_mi_aem_aemti_get_aemgn(occ_header->aemti)) {
-		//This is a duplicate and shouldn't be parsed.
-		//Let's just act like there's no updates
-		occ_header->numaeo = 0;
-	} else if (check_generation_num) {
-		ctx->last_generation_num =
-			nvme_mi_aem_aemti_get_aemgn(occ_header->aemti);
 	}
 
-	//Header is fine.  Let's go through the data
-	//First, we should update our context appropriately
-	ctx->occ_header = occ_header;
+	next_gen = nvme_mi_aem_aemti_get_aemgn(occ_header->aemti);
+	if (check_generation_num && ctx->last_generation_num == next_gen) {
+		/* Duplicate generation number; ignore events without error */
+		occ_header->numaeo = 0;
+	}
 
-	//Data starts after header
-	ctx->list_current = (struct nvme_mi_aem_occ_data *) (occ_header + 1);
-	ctx->list_current_index = 0;
-	ctx->list_start = ctx->list_current;
-
-	struct nvme_mi_aem_occ_data *current = ctx->list_current;
-	size_t bytes_so_far = ctx->occ_header->aeolhl;
+	struct nvme_mi_aem_occ_data *list_start =
+		(struct nvme_mi_aem_occ_data *)(occ_header + 1);
+	struct nvme_mi_aem_occ_data *current = list_start;
+	size_t bytes_so_far = occ_header->aeolhl;
 
 	for (int i = 0; i < occ_header->numaeo; i++) {
-		//Validate this item
+		if (bytes_so_far + sizeof(*current) > aeoltl) {
+			errno = EPROTO;
+			goto err_cleanup;
+		}
 		if (current->aelhlen != sizeof(*current)) {
 			errno = EPROTO;
 			goto err_cleanup;
-		} else if (!ctx->callbacks.enabled_map.enabled[current->aeoui.aeoi]) {
-			//This is unexpected as this AE shouldn't be enabled
+		}
+		if (!ctx->callbacks.enabled_map.enabled[current->aeoui.aeoi]) {
 			errno = EPROTO;
 			goto err_cleanup;
 		}
 
-		//Okay, check data lengths, including this header and the specific data(s)
 		uint32_t offset = sizeof(*current) + current->aeosil + current->aeovsil;
 
 		bytes_so_far += offset;
-		if (bytes_so_far > nvme_mi_aem_aeolli_get_aeoltl(occ_header->aeolli)) {
+		if (bytes_so_far > aeoltl) {
 			errno = EPROTO;
 			goto err_cleanup;
 		}
 
 		current = (struct nvme_mi_aem_occ_data *)((uint8_t *)current + offset);
 	}
+
+	/* Commit generation number and cursors only after all items validate */
+	if (check_generation_num)
+		ctx->last_generation_num = next_gen;
+	ctx->occ_header = occ_header;
+	ctx->list_current = list_start;
+	ctx->list_current_index = 0;
+	ctx->list_start = list_start;
 
 	return 0;
 
@@ -2522,7 +2559,7 @@ static int aem_sync(nvme_mi_ep_t ep,
 	request->aeelhl = sizeof(struct nvme_mi_aem_enable_list_header);
 	request->numaee = num_items;
 	request->aeelver = 0;
-	request->aeetl = msg_len;
+	request->aeetl = cpu_to_le16(msg_len);
 
 	//Data follows header
 	struct nvme_mi_aem_enable_item *msg_items = (struct nvme_mi_aem_enable_item *)(request + 1);
@@ -2673,8 +2710,9 @@ int nvme_mi_aem_get_enabled(nvme_mi_ep_t ep,
 	int rc = 0;
 
 	unsigned char aeelver;
-	size_t ae_list_bytes = NUM_ENABLES * sizeof(struct nvme_mi_aem_supported_list);
-	struct nvme_mi_aem_supported_list *enabled_list = malloc(ae_list_bytes);
+	size_t ae_list_bytes = sizeof(struct nvme_mi_aem_supported_list) +
+			       NUM_ENABLES * sizeof(struct nvme_mi_aem_supported_item);
+	struct nvme_mi_aem_supported_list *enabled_list = calloc(1, ae_list_bytes);
 
 	if (!enabled_list)
 		return -1;
