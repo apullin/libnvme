@@ -478,6 +478,14 @@ int nvme_get_log_page(int fd, __u32 xfer_len, struct nvme_get_log_args *args)
 	if (force_4k)
 		xfer_len = NVME_LOG_PAGE_PDU_SIZE;
 
+	if (!data_len)
+		return 0;
+
+	if (xfer_len < 4 || (xfer_len & 0x3)) {
+		errno = EINVAL;
+		return -1;
+	}
+
 #ifdef CONFIG_LIBURING
 	int n = 0;
 	struct io_uring ring;

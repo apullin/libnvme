@@ -341,6 +341,12 @@ int nvme_get_telemetry_log(int fd, bool create, bool ctrl, bool rae, size_t max_
 	}
 	log = tmp;
 
+	/* MDTS == 0 means unlimited (use 4 KiB); cap >= 4 GiB to __u32 xfer_len */
+	if (!max_data_tx)
+		max_data_tx = NVME_LOG_PAGE_PDU_SIZE;
+	else if (max_data_tx > (UINT32_MAX & ~(__u32)3))
+		max_data_tx = UINT32_MAX & ~(__u32)3;
+
 	args.lid = lid;
 	args.log = log;
 	args.len = *size;
