@@ -577,18 +577,24 @@ static int read_ana_chunk(int fd, enum nvme_log_ana_lsp lsp, bool rae,
 
 static int try_read_ana(int fd, enum nvme_log_ana_lsp lsp, bool rae,
 			struct nvme_ana_log *log, __u8 *log_end,
-			__u8 *read, __u8 **to_read, bool *may_retry)
+			__u8 **read, __u8 **to_read, bool *may_retry)
 {
 	__u16 ngrps = le16_to_cpu(log->ngrps);
 
 	while (ngrps--) {
 		__u8 *group = *to_read;
+		__u64 nsid_bytes;
 		int ret;
 		__le32 nnsids;
 
+		if ((size_t)(log_end - *to_read) < sizeof(*log->descs)) {
+			*may_retry = true;
+			errno = ENOSPC;
+			return -1;
+		}
 		*to_read += sizeof(*log->descs);
 		ret = read_ana_chunk(fd, lsp, rae,
-				     (__u8 *)log, &read, *to_read, log_end);
+				     (__u8 *)log, read, *to_read, log_end);
 		if (ret) {
 			/*
 			 * If the provided buffer isn't long enough,
@@ -608,9 +614,16 @@ static int try_read_ana(int fd, enum nvme_log_ana_lsp lsp, bool rae,
 		memcpy(&nnsids,
 		       group + offsetof(struct nvme_ana_group_desc, nnsids),
 		       sizeof(nnsids));
-		*to_read += le32_to_cpu(nnsids) * sizeof(__le32);
+		/* Widen to 64-bit before checking remaining space to avoid 32-bit wrap */
+		nsid_bytes = (__u64)le32_to_cpu(nnsids) * sizeof(__le32);
+		if (nsid_bytes > (size_t)(log_end - *to_read)) {
+			*may_retry = true;
+			errno = ENOSPC;
+			return -1;
+		}
+		*to_read += nsid_bytes;
 		ret = read_ana_chunk(fd, lsp, rae,
-				     (__u8 *)log, &read, *to_read, log_end);
+				     (__u8 *)log, read, *to_read, log_end);
 		if (ret) {
 			*may_retry = errno == ENOSPC;
 			return ret;
@@ -637,6 +650,11 @@ int nvme_get_ana_log_atomic(int fd, bool rgo, bool rae, unsigned int retries,
 		return -1;
 	}
 
+	if ((*len & ~3U) < sizeof(*log)) {
+		errno = ENOSPC;
+		return -1;
+	}
+
 	to_read = (__u8 *)log->descs;
 	ret = read_ana_chunk(fd, lsp, rae,
 			     (__u8 *)log, &read, to_read, log_end);
@@ -650,13 +668,14 @@ int nvme_get_ana_log_atomic(int fd, bool rgo, bool rae, unsigned int retries,
 		__le64 chgcnt;
 
 		saved_ret = try_read_ana(fd, lsp, rae, log, log_end,
-					 read, &to_read, &may_retry);
+					 &read, &to_read, &may_retry);
+		if (!saved_ret)
+			*len = to_read - (__u8 *)log;
 		/*
 		 * If the log page was read with multiple Get Log Page commands,
 		 * chgcnt must be checked afterwards to ensure atomicity
 		 */
-		*len = to_read - (__u8 *)log;
-		if (*len <= NVME_LOG_PAGE_PDU_SIZE || !may_retry)
+		if (read - (__u8 *)log <= NVME_LOG_PAGE_PDU_SIZE || !may_retry)
 			return saved_ret;
 
 		saved_errno = errno;
