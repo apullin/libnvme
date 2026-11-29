@@ -465,6 +465,7 @@ int nvme_get_log_page(int fd, __u32 xfer_len, struct nvme_get_log_args *args)
 
 	args->fd = fd;
 
+	/* Force 4 KiB chunk size; per-iteration xfer still bounds the tail read */
 	if (force_4k)
 		xfer_len = NVME_LOG_PAGE_PDU_SIZE;
 
@@ -488,13 +489,9 @@ int nvme_get_log_page(int fd, __u32 xfer_len, struct nvme_get_log_args *args)
 	 * avoids having to check the MDTS value of the controller.
 	 */
 	do {
-		if (!force_4k) {
-			xfer = data_len - offset;
-			if (xfer > xfer_len)
-				xfer  = xfer_len;
-		} else {
-			xfer = NVME_LOG_PAGE_PDU_SIZE;
-		}
+		xfer = data_len - offset;
+		if (xfer > xfer_len)
+			xfer = xfer_len;
 
 		/*
 		 * Always retain regardless of the RAE parameter until the very
