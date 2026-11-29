@@ -312,83 +312,58 @@ void nvmf_update_config(nvme_ctrl_t c, const struct nvme_fabrics_config *cfg)
 	UPDATE_CFG_OPTION(ctrl_cfg, cfg, concat, false);
 }
 
-static int __add_bool_argument(char **argstr, char *tok, bool arg)
+static int __add_bool_argument(FILE *mem, char *tok, bool arg)
 {
-	char *nstr;
-
 	if (!arg)
 		return 0;
-	if (asprintf(&nstr, "%s,%s", *argstr, tok) < 0) {
+	if (fprintf(mem, ",%s", tok) < 0) {
 		errno = ENOMEM;
 		return -1;
 	}
-	free(*argstr);
-	*argstr = nstr;
-
 	return 0;
 }
 
-static int __add_hex_argument(char **argstr, char *tok, int arg, bool allow_zero)
+static int __add_hex_argument(FILE *mem, char *tok, int arg, bool allow_zero)
 {
-	char *nstr;
-
 	if (arg < 0 || (!arg && !allow_zero))
 		return 0;
-	if (asprintf(&nstr, "%s,%s=0x%08x", *argstr, tok, arg) < 0) {
+	if (fprintf(mem, ",%s=0x%08x", tok, arg) < 0) {
 		errno = ENOMEM;
 		return -1;
 	}
-	free(*argstr);
-	*argstr = nstr;
-
 	return 0;
 }
 
-static int __add_int_argument(char **argstr, char *tok, int arg, bool allow_zero)
+static int __add_int_argument(FILE *mem, char *tok, int arg, bool allow_zero)
 {
-	char *nstr;
-
 	if (arg < 0 || (!arg && !allow_zero))
 		return 0;
-	if (asprintf(&nstr, "%s,%s=%d", *argstr, tok, arg) < 0) {
+	if (fprintf(mem, ",%s=%d", tok, arg) < 0) {
 		errno = ENOMEM;
 		return -1;
 	}
-	free(*argstr);
-	*argstr = nstr;
-
 	return 0;
 }
 
-static int __add_int_or_minus_one_argument(char **argstr, char *tok, int arg)
+static int __add_int_or_minus_one_argument(FILE *mem, char *tok, int arg)
 {
-	char *nstr;
-
 	if (arg < -1)
 		return 0;
-	if (asprintf(&nstr, "%s,%s=%d", *argstr, tok, arg) < 0) {
+	if (fprintf(mem, ",%s=%d", tok, arg) < 0) {
 		errno = ENOMEM;
 		return -1;
 	}
-	free(*argstr);
-	*argstr = nstr;
-
 	return 0;
 }
 
-static int __add_argument(char **argstr, const char *tok, const char *arg)
+static int __add_argument(FILE *mem, const char *tok, const char *arg)
 {
-	char *nstr;
-
 	if (!arg || arg[0] == '\0' || !strcmp(arg, "none"))
 		return 0;
-	if (asprintf(&nstr, "%s,%s=%s", *argstr, tok, arg) < 0) {
+	if (fprintf(mem, ",%s=%s", tok, arg) < 0) {
 		errno = ENOMEM;
 		return -1;
 	}
-	free(*argstr);
-	*argstr = nstr;
-
 	return 0;
 }
 
@@ -612,8 +587,11 @@ static int build_options(nvme_host_t h, nvme_ctrl_t c, char **argstr)
 	nvme_root_t r = h->r;
 	long keyring_id = 0;
 	long key_id = 0;
+	size_t arglen = 0;
+	FILE *mem = NULL;
 	int ret;
 
+	*argstr = NULL;
 	if (!transport) {
 		nvme_msg(h->r, LOG_ERR, "need a transport (-t) argument\n");
 		errno = ENVME_CONNECT_TARG;
@@ -628,11 +606,17 @@ static int build_options(nvme_host_t h, nvme_ctrl_t c, char **argstr)
 		}
 	}
 
-	/* always specify nqn as first arg - this will init the string */
-	if (asprintf(argstr, "nqn=%s",
-		     nvme_ctrl_get_subsysnqn(c)) < 0) {
+	/* Stream options into one buffer instead of O(N^2) asprintf reallocs */
+	mem = open_memstream(argstr, &arglen);
+	if (!mem) {
 		errno = ENOMEM;
 		return -1;
+	}
+
+	/* always specify nqn as first arg - this will init the string */
+	if (fprintf(mem, "nqn=%s", nvme_ctrl_get_subsysnqn(c)) < 0) {
+		errno = ENOMEM;
+		goto err_free;
 	}
 
 	if (!strcmp(nvme_ctrl_get_subsysnqn(c), NVME_DISC_SUBSYS_NAME)) {
@@ -687,70 +671,81 @@ static int build_options(nvme_host_t h, nvme_ctrl_t c, char **argstr)
 		}
 	}
 
-	if (add_argument(r, argstr, transport, transport) ||
-	    add_argument(r, argstr, traddr,
+	if (add_argument(r, mem, transport, transport) ||
+	    add_argument(r, mem, traddr,
 			 nvme_ctrl_get_traddr(c)) ||
-	    add_argument(r, argstr, host_traddr,
+	    add_argument(r, mem, host_traddr,
 			 cfg->host_traddr) ||
-	    add_argument(r, argstr, host_iface,
+	    add_argument(r, mem, host_iface,
 			 cfg->host_iface) ||
-	    add_argument(r, argstr, trsvcid,
+	    add_argument(r, mem, trsvcid,
 			 nvme_ctrl_get_trsvcid(c)) ||
-	    (hostnqn && add_argument(r, argstr, hostnqn, hostnqn)) ||
-	    (hostid && add_argument(r, argstr, hostid, hostid)) ||
+	    (hostnqn && add_argument(r, mem, hostnqn, hostnqn)) ||
+	    (hostid && add_argument(r, mem, hostid, hostid)) ||
 	    (discover && !discovery_nqn &&
-	     add_bool_argument(r, argstr, discovery, true)) ||
+	     add_bool_argument(r, mem, discovery, true)) ||
 	    (!discover && hostkey &&
-	     add_argument(r, argstr, dhchap_secret, hostkey)) ||
+	     add_argument(r, mem, dhchap_secret, hostkey)) ||
 	    (!discover && ctrlkey &&
-	     add_argument(r, argstr, dhchap_ctrl_secret, ctrlkey)) ||
+	     add_argument(r, mem, dhchap_ctrl_secret, ctrlkey)) ||
 	    (!discover &&
-	     add_int_argument(r, argstr, nr_io_queues,
+	     add_int_argument(r, mem, nr_io_queues,
 			      cfg->nr_io_queues, false)) ||
 	    (!discover &&
-	     add_int_argument(r, argstr, nr_write_queues,
+	     add_int_argument(r, mem, nr_write_queues,
 			      cfg->nr_write_queues, false)) ||
 	    (!discover &&
-	     add_int_argument(r, argstr, nr_poll_queues,
+	     add_int_argument(r, mem, nr_poll_queues,
 			      cfg->nr_poll_queues, false)) ||
 	    (!discover &&
-	     add_int_argument(r, argstr, queue_size,
+	     add_int_argument(r, mem, queue_size,
 			      cfg->queue_size, false)) ||
-	    add_int_argument(r, argstr, keep_alive_tmo,
+	    add_int_argument(r, mem, keep_alive_tmo,
 			     cfg->keep_alive_tmo, false) ||
-	    add_int_argument(r, argstr, reconnect_delay,
+	    add_int_argument(r, mem, reconnect_delay,
 			     cfg->reconnect_delay, false) ||
 	    (strcmp(transport, "loop") &&
-	     add_int_or_minus_one_argument(r, argstr, ctrl_loss_tmo,
+	     add_int_or_minus_one_argument(r, mem, ctrl_loss_tmo,
 			      cfg->ctrl_loss_tmo)) ||
 	    (strcmp(transport, "loop") &&
-	     add_int_argument(r, argstr, fast_io_fail_tmo,
+	     add_int_argument(r, mem, fast_io_fail_tmo,
 			      cfg->fast_io_fail_tmo, false)) ||
 	    (strcmp(transport, "loop") &&
-	     add_int_argument(r, argstr, tos, cfg->tos, true)) ||
-	    add_hex_argument(r, argstr, keyring, keyring_id, false) ||
+	     add_int_argument(r, mem, tos, cfg->tos, true)) ||
+	    add_hex_argument(r, mem, keyring, keyring_id, false) ||
 	    (!strcmp(transport, "tcp") &&
-	     add_hex_argument(r, argstr, tls_key, key_id, false)) ||
-	    add_bool_argument(r, argstr, duplicate_connect,
+	     add_hex_argument(r, mem, tls_key, key_id, false)) ||
+	    add_bool_argument(r, mem, duplicate_connect,
 			      cfg->duplicate_connect) ||
-	    add_bool_argument(r, argstr, disable_sqflow,
+	    add_bool_argument(r, mem, disable_sqflow,
 			      cfg->disable_sqflow) ||
 	    (!strcmp(transport, "tcp") &&
-	     add_bool_argument(r, argstr, hdr_digest, cfg->hdr_digest)) ||
+	     add_bool_argument(r, mem, hdr_digest, cfg->hdr_digest)) ||
 	    (!strcmp(transport, "tcp") &&
-	     add_bool_argument(r, argstr, data_digest, cfg->data_digest)) ||
+	     add_bool_argument(r, mem, data_digest, cfg->data_digest)) ||
 	    (!strcmp(transport, "tcp") &&
-	     add_bool_argument(r, argstr, tls, cfg->tls)) ||
+	     add_bool_argument(r, mem, tls, cfg->tls)) ||
 	    (!strcmp(transport, "tcp") &&
-	     add_bool_argument(r, argstr, concat, cfg->concat)))
+	     add_bool_argument(r, mem, concat, cfg->concat)))
 		goto err_free;
 
+	if (fclose(mem) != 0 || !*argstr) {
+		mem = NULL;
+		errno = ENOMEM;
+		goto err_free;
+	}
 	return 0;
 
 err_free:
-	/* Clear *argstr so callers using _cleanup_free_ cannot double-free it */
-	free(*argstr);
-	*argstr = NULL;
+	{
+		int saved_errno = errno;
+
+		if (mem)
+			fclose(mem);
+		free(*argstr);
+		*argstr = NULL;
+		errno = saved_errno;
+	}
 	return -1;
 }
 
