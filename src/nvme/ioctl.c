@@ -1982,32 +1982,50 @@ static int nvme_set_var_size_tags(__u32 *cmd_dw2, __u32 *cmd_dw3, __u32 *cmd_dw1
 {
 	__u32 cdw2 = 0, cdw3 = 0, cdw14;
 
+	/* Bound sts per PIF and guard shifts so shift counts stay within [0, 63] */
 	switch (pif) {
 	case NVME_NVM_PIF_16B_GUARD:
+		if (sts > 32) {
+			errno = EINVAL;
+			return -1;
+		}
 		cdw14 = reftag & 0xffffffff;
-		cdw14 |= ((storage_tag << (32 - sts)) & 0xffffffff);
+		if (sts > 0)
+			cdw14 |= (storage_tag << (32 - sts)) & 0xffffffff;
 		break;
 	case NVME_NVM_PIF_32B_GUARD:
+		if (sts > 64) {
+			errno = EINVAL;
+			return -1;
+		}
 		cdw14 = reftag & 0xffffffff;
 		cdw3 = reftag >> 32;
-		cdw14 |= ((storage_tag << (80 - sts)) & 0xffff0000);
+		if (sts > 48)
+			cdw14 |= (storage_tag << (80 - sts)) & 0xffff0000;
 		if (sts >= 48)
-			cdw3 |= ((storage_tag >> (sts - 48)) & 0xffffffff);
-		else
-			cdw3 |= ((storage_tag << (48 - sts)) & 0xffffffff);
-		cdw2 = (storage_tag >> (sts - 16)) & 0xffff;
+			cdw3 |= (storage_tag >> (sts - 48)) & 0xffffffff;
+		else if (sts > 16)
+			cdw3 |= (storage_tag << (48 - sts)) & 0xffffffff;
+		if (sts >= 16)
+			cdw2 = (storage_tag >> (sts - 16)) & 0xffff;
+		else if (sts > 0)
+			cdw2 = (storage_tag << (16 - sts)) & 0xffff;
 		break;
 	case NVME_NVM_PIF_64B_GUARD:
+		if (sts > 48) {
+			errno = EINVAL;
+			return -1;
+		}
 		cdw14 = reftag & 0xffffffff;
 		cdw3 = (reftag >> 32) & 0xffff;
-		cdw14 |= ((storage_tag << (48 - sts)) & 0xffffffff);
+		if (sts > 16)
+			cdw14 |= (storage_tag << (48 - sts)) & 0xffffffff;
 		if (sts >= 16)
-			cdw3 |= ((storage_tag >> (sts - 16)) & 0xffff);
-		else
-			cdw3 |= ((storage_tag << (16 - sts)) & 0xffff);
+			cdw3 |= (storage_tag >> (sts - 16)) & 0xffff;
+		else if (sts > 0)
+			cdw3 |= (storage_tag << (16 - sts)) & 0xffff;
 		break;
 	default:
-		perror("Unsupported Protection Information Format");
 		errno = EINVAL;
 		return -1;
 	}
