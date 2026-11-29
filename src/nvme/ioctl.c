@@ -2434,14 +2434,10 @@ int nvme_lm_cdq(struct nvme_lm_cdq_args *args)
 		.timeout_ms = args->timeout,
 	};
 
-	if (args->args_size < sizeof(*args)) {
-		errno = EINVAL;
-		return -1;
-	}
-
 	err = nvme_submit_admin_passthru(args->fd, &cmd, args->result);
 
-	if (!err)
+	/* Only CREATE_CDQ returns a CDQID in DW0; preserve cdqid on DELETE_CDQ */
+	if (!err && args->sel == NVME_LM_SEL_CREATE_CDQ)
 		args->cdqid = NVME_GET(cmd.result, LM_CREATE_CDQ_CDQID);
 
 	return err;
