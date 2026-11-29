@@ -693,11 +693,10 @@ void nvme_subsystem_release_fds(struct nvme_subsystem *s)
 		nvme_ns_release_fd(n);
 }
 
-/*
- * Stub for SWIG
- */
 void nvme_free_subsystem(nvme_subsystem_t s)
 {
+	if (s)
+		__nvme_free_subsystem(s);
 }
 
 struct nvme_subsystem *nvme_alloc_subsystem(struct nvme_host *h,

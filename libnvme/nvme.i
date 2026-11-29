@@ -39,12 +39,16 @@
 	}
 	PyObject *hostnqn_from_file() {
 		char * val = nvmf_hostnqn_from_file();
+		if (!val)
+			Py_RETURN_NONE;
 		PyObject * obj = PyUnicode_FromString(val);
 		free(val);
 		return obj;
 	}
 	PyObject *hostid_from_file() {
 		char * val = nvmf_hostid_from_file();
+		if (!val)
+			Py_RETURN_NONE;
 		PyObject * obj = PyUnicode_FromString(val);
 		free(val);
 		return obj;
@@ -172,7 +176,7 @@ PyObject *hostid_from_file();
 
 %typemap(out) struct nvmf_discovery_log * {
 	struct nvmf_discovery_log *log = $1;
-	int numrec = log ? log->numrec : 0, i;
+	Py_ssize_t numrec = log ? (Py_ssize_t)le64_to_cpu(log->numrec) : 0, i;
 	PyObject *obj = PyList_New(numrec);
 	if (!obj) return NULL;
 
@@ -222,11 +226,14 @@ PyObject *hostid_from_file();
 		}
 		PyDict_SetItemStringDecRef(entry, "adrfam", val);
 
-		val = PyUnicode_FromString(e->traddr);
+		val = PyUnicode_FromStringAndSize(e->traddr,
+						  strnlen(e->traddr, sizeof(e->traddr)));
 		PyDict_SetItemStringDecRef(entry, "traddr", val);
-		val = PyUnicode_FromString(e->trsvcid);
+		val = PyUnicode_FromStringAndSize(e->trsvcid,
+						  strnlen(e->trsvcid, sizeof(e->trsvcid)));
 		PyDict_SetItemStringDecRef(entry, "trsvcid", val);
-		val = PyUnicode_FromString(e->subnqn);
+		val = PyUnicode_FromStringAndSize(e->subnqn,
+						  strnlen(e->subnqn, sizeof(e->subnqn)));
 		PyDict_SetItemStringDecRef(entry, "subnqn", val);
 
 		switch (e->subtype) {
@@ -331,13 +338,13 @@ PyObject *hostid_from_file();
 			PyDict_SetItemStringDecRef(entry, "tsas", tsas);
 		}
 
-		val = PyLong_FromLong(e->portid);
+		val = PyLong_FromLong(le16_to_cpu(e->portid));
 		PyDict_SetItemStringDecRef(entry, "portid", val);
-		val = PyLong_FromLong(e->cntlid);
+		val = PyLong_FromLong(le16_to_cpu(e->cntlid));
 		PyDict_SetItemStringDecRef(entry, "cntlid", val);
-		val = PyLong_FromLong(e->asqsz);
+		val = PyLong_FromLong(le16_to_cpu(e->asqsz));
 		PyDict_SetItemStringDecRef(entry, "asqsz", val);
-		val = PyLong_FromLong(e->eflags);
+		val = PyLong_FromLong(le16_to_cpu(e->eflags));
 		PyDict_SetItemStringDecRef(entry, "eflags", val);
 		PyList_SetItem(obj, i, entry); /* steals ref. to object - no need to decref */
 	}
@@ -519,6 +526,7 @@ struct nvme_ns {
 	    """Iterator over all host objects"""
 	    h = nvme_first_host(self)
 	    while h:
+	        h._parent = self
 	        yield h
 	        h = nvme_next_host(self, h)
 	%}
@@ -548,7 +556,9 @@ struct nvme_ns {
 				   const char *hostid,
 				   const char *hostkey,
 				   const char *hostsymname) {
-	self.__parent = r  # Keep a reference to parent to ensure garbage collection happens in the right order}
+	if getattr(self, "this", None):
+		self.thisown = False
+		self.__parent = r  # Keep a reference to parent to ensure garbage collection happens in the right order}
 %extend nvme_host {
 	nvme_host(struct nvme_root *r,
 		  const char *hostnqn = NULL,
@@ -556,9 +566,9 @@ struct nvme_ns {
 		  const char *hostkey = NULL,
 		  const char *hostsymname = NULL) {
 		nvme_host_t h = hostnqn ? nvme_lookup_host(r, hostnqn, hostid) : nvme_default_host(r);
-		if (hostsymname)
+		if (h && hostsymname)
 			nvme_host_set_hostsymname(h, hostsymname);
-		if (hostkey)
+		if (h && hostkey)
 			nvme_host_set_dhchap_key(h, hostkey);
 		return h;
 	}
@@ -584,6 +594,7 @@ struct nvme_ns {
 	    """Iterator over all subsystem objects"""
 	    s = nvme_first_subsystem(self)
 	    while s:
+	        s._parent = self
 	        yield s
 	        s = nvme_next_subsystem(self, s)
 	%}
@@ -601,7 +612,9 @@ struct nvme_ns {
 %pythonappend nvme_subsystem::nvme_subsystem(struct nvme_host *host,
 					     const char *subsysnqn,
 					     const char *name) {
-    self.__parent = host  # Keep a reference to parent to ensure garbage collection happens in the right order}
+    if getattr(self, "this", None):
+        self.thisown = False
+        self.__parent = host  # Keep a reference to parent to ensure garbage collection happens in the right order}
 %extend nvme_subsystem {
 	nvme_subsystem(struct nvme_host *host,
 		       const char *subsysnqn,
@@ -625,6 +638,7 @@ struct nvme_ns {
 	    """Iterator over all controller objects"""
 	    c = nvme_subsystem_first_ctrl(self)
 	    while c:
+	        c._parent = self
 	        yield c
 	        c = nvme_subsystem_next_ctrl(self, c)
 	%}
@@ -633,6 +647,7 @@ struct nvme_ns {
 	    """Iterator over all namespace objects"""
 	    ns = nvme_subsystem_first_ns(self)
 	    while ns:
+	        ns._parent = self
 	        yield ns
 	        ns = nvme_subsystem_next_ns(self, ns)
 	%}
@@ -705,8 +720,14 @@ struct nvme_ns {
 
 	void connect(struct nvme_host *h,
 		     struct nvme_fabrics_config *cfg = NULL) {
+		struct nvme_fabrics_config def_cfg;
 		int ret;
 		const char *dev;
+
+		if (!cfg) {
+			nvmf_default_config(&def_cfg);
+			cfg = &def_cfg;
+		}
 
 		dev = nvme_ctrl_get_name($self);
 		if (dev && !cfg->duplicate_connect) {
@@ -763,7 +784,7 @@ struct nvme_ns {
 		int   status;
 
 		Py_BEGIN_ALLOW_THREADS  /* Release Python GIL */
-		    status = nvmf_register_ctrl($self, NVMF_DIM_TAS_REGISTER, &result);
+		    status = nvmf_register_ctrl($self, tas, &result);
 		Py_END_ALLOW_THREADS    /* Reacquire Python GIL */
 
 			if (status != NVME_SC_SUCCESS) {
@@ -837,6 +858,7 @@ struct nvme_ns {
 	    """Iterator over all namespace objects"""
 	    ns = nvme_ctrl_first_ns(self)
 	    while ns:
+	        ns._parent = self
 	        yield ns
 	        ns = nvme_ctrl_next_ns(self, ns)
 	%}
@@ -979,7 +1001,9 @@ struct nvme_ns {
 
 %pythonappend nvme_ns::nvme_ns(struct nvme_subsystem *s,
 			       unsigned int nsid) {
-    self.__parent = s  # Keep a reference to parent to ensure garbage collection happens in the right order}
+    if getattr(self, "this", None):
+        self.thisown = False
+        self.__parent = s  # Keep a reference to parent to ensure garbage collection happens in the right order}
 %extend nvme_ns {
 	nvme_ns(struct nvme_subsystem *s,
 		unsigned int nsid) {
@@ -1138,6 +1162,25 @@ struct nvme_ns {
 		return output;
 	}
 
+	/* Fall back to first empty slot if firmware indices are sparse or duplicated */
+	static void nbft_list_place(PyObject *list, Py_ssize_t len,
+				    int raw_index, PyObject *item)
+	{
+		Py_ssize_t idx = (Py_ssize_t)raw_index - 1;
+
+		if (idx >= 0 && idx < len && PyList_GET_ITEM(list, idx) == NULL) {
+			PyList_SET_ITEM(list, idx, item);
+			return;
+		}
+		for (idx = 0; idx < len; idx++) {
+			if (PyList_GET_ITEM(list, idx) == NULL) {
+				PyList_SET_ITEM(list, idx, item);
+				return;
+			}
+		}
+		Py_XDECREF(item);
+	}
+
 	static PyObject *nbft_to_pydict(struct nbft_info *nbft)
 	{
 		PyObject *val;
@@ -1174,11 +1217,9 @@ struct nvme_ns {
 			for (ss = nbft->subsystem_ns_list; ss && *ss; ss++)
 				ss_num++;
 
-			/* Now, let's fill the list using "(*ss)->index - 1"
-			   as the index for writing to the list */
 			subsystem = PyList_New(ss_num);
 			for (ss = nbft->subsystem_ns_list; ss && *ss; ss++)
-				PyList_SetItem(subsystem, (*ss)->index - 1, ssns_to_dict(*ss)); /* steals ref. to object - no need to decref */
+				nbft_list_place(subsystem, ss_num, (*ss)->index, ssns_to_dict(*ss));
 
 			PyDict_SetItemStringDecRef(output, "subsystem", subsystem);
 		}
@@ -1192,11 +1233,9 @@ struct nvme_ns {
 			for (hfi = nbft->hfi_list; hfi && *hfi; hfi++)
 				hfi_num++;
 
-			/* Now, let's fill the list using "(*hfi)->index - 1"
-			   as the index for writing to the list */
 			hfis = PyList_New(hfi_num);
 			for (hfi = nbft->hfi_list; hfi && *hfi; hfi++)
-				PyList_SetItem(hfis, (*hfi)->index-1, hfi_to_dict(*hfi)); /* steals ref. to object - no need to decref */
+				nbft_list_place(hfis, hfi_num, (*hfi)->index, hfi_to_dict(*hfi));
 
 			PyDict_SetItemStringDecRef(output, "hfi", hfis);
 		}
@@ -1210,11 +1249,9 @@ struct nvme_ns {
 			for (disc = nbft->discovery_list; disc && *disc; disc++)
 				disc_num++;
 
-			/* Now, let's fill the list using "(*disc)->index - 1"
-			   as the index for writing to the list */
 			discovery = PyList_New(disc_num);
 			for (disc = nbft->discovery_list; disc && *disc; disc++)
-				PyList_SetItem(discovery, (*disc)->index - 1, discovery_to_dict(*disc)); /* steals ref. to object - no need to decref */
+				nbft_list_place(discovery, disc_num, (*disc)->index, discovery_to_dict(*disc));
 
 			PyDict_SetItemStringDecRef(output, "discovery", discovery);
 		}
