@@ -769,6 +769,9 @@ static  int __nvmf_supported_options(nvme_root_t r)
 	if (fd < 0) {
 		nvme_msg(r, LOG_ERR, "Failed to open %s: %s\n",
 			 nvmf_dev, strerror(errno));
+		/* Reset r->options so later calls retry instead of seeing all-false */
+		free(r->options);
+		r->options = NULL;
 		return -ENVME_CONNECT_OPEN;
 	}
 
@@ -789,6 +792,8 @@ static  int __nvmf_supported_options(nvme_root_t r)
 
 		nvme_msg(r, LOG_ERR, "Failed to read from %s: %s\n",
 			 nvmf_dev, strerror(errno));
+		free(r->options);
+		r->options = NULL;
 		return -ENVME_CONNECT_READ;
 	}
 
