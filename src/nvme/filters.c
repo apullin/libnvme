@@ -15,13 +15,14 @@
 
 int nvme_namespace_filter(const struct dirent *d)
 {
+	char end;
 	int i, n;
 
 	if (d->d_name[0] == '.')
 		return 0;
 
 	if (strstr(d->d_name, "nvme"))
-		if (sscanf(d->d_name, "nvme%dn%d", &i, &n) == 2)
+		if (sscanf(d->d_name, "nvme%dn%d%c", &i, &n, &end) == 2)
 			return 1;
 
 	return 0;
@@ -30,12 +31,13 @@ int nvme_namespace_filter(const struct dirent *d)
 int nvme_paths_filter(const struct dirent *d)
 {
 	int i, c, n;
+	char end;
 
 	if (d->d_name[0] == '.')
 		return 0;
 
 	if (strstr(d->d_name, "nvme"))
-		if (sscanf(d->d_name, "nvme%dc%dn%d", &i, &c, &n) == 3)
+		if (sscanf(d->d_name, "nvme%dc%dn%d%c", &i, &c, &n, &end) == 3)
 			return 1;
 
 	return 0;
@@ -43,32 +45,29 @@ int nvme_paths_filter(const struct dirent *d)
 
 int nvme_ctrls_filter(const struct dirent *d)
 {
-	int i, c, n;
+	char end;
+	int i;
 
 	if (d->d_name[0] == '.')
 		return 0;
 
-	if (strstr(d->d_name, "nvme")) {
-		if (sscanf(d->d_name, "nvme%dc%dn%d", &i, &c, &n) == 3)
-			return 0;
-		if (sscanf(d->d_name, "nvme%dn%d", &i, &n) == 2)
-			return 0;
-		if (sscanf(d->d_name, "nvme%d", &i) == 1)
+	if (strstr(d->d_name, "nvme"))
+		if (sscanf(d->d_name, "nvme%d%c", &i, &end) == 1)
 			return 1;
-	}
 
 	return 0;
 }
 
 int nvme_subsys_filter(const struct dirent *d)
 {
+	char end;
 	int i;
 
 	if (d->d_name[0] == '.')
 		return 0;
 
 	if (strstr(d->d_name, "nvme-subsys"))
-		if (sscanf(d->d_name, "nvme-subsys%d", &i) == 1)
+		if (sscanf(d->d_name, "nvme-subsys%d%c", &i, &end) == 1)
 			return 1;
 
 	return 0;

@@ -121,7 +121,7 @@ int nvme_get_logging_level(nvme_root_t r, bool *log_pid, bool *log_tstamp)
 
 void nvme_init_default_logging(FILE *fp, int level, bool log_pid, bool log_tstamp)
 {
-	def_log.fd = fileno(fp);
+	def_log.fd = fp ? fileno(fp) : STDERR_FILENO;
 	def_log.level = level;
 	def_log.pid = log_pid;
 	def_log.timestamp = log_tstamp;
@@ -129,6 +129,8 @@ void nvme_init_default_logging(FILE *fp, int level, bool log_pid, bool log_tstam
 
 void nvme_set_root(nvme_root_t r)
 {
+	if (!r)
+		return;
 	def_log.fd = r->log.fd;
 	def_log.level = r->log.level;
 	def_log.pid = r->log.pid;
