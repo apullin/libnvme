@@ -151,10 +151,11 @@ int ioctl(int fd, int request, ...)
 		result64 = true;
 		break;
 	default:
-#if HAVE_LIBC_LDSYM
+#ifdef HAVE_LIBC_DLSYM
 		real_ioctl = dlsym(RTLD_NEXT, "ioctl");
 		if (!real_ioctl)
 			fail("Error: dlsym failed to find original ioctl\n");
+		break;
 #else
 		fail("Error: unhandled ioctl\n");
 #endif
