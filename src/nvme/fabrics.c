@@ -580,7 +580,7 @@ static bool traddr_is_hostname(nvme_root_t r, nvme_ctrl_t c)
 {
 	struct sockaddr_storage addr;
 
-	if (!c->traddr)
+	if (!c->traddr || !c->transport)
 		return false;
 	if (strcmp(c->transport, "tcp") && strcmp(c->transport, "rdma"))
 		return false;
@@ -983,19 +983,14 @@ int nvmf_add_ctrl(nvme_host_t h, nvme_ctrl_t c,
 
 	root_app = nvme_root_get_application(h->r);
 	if (root_app) {
-		app = nvme_subsystem_get_application(s);
+		app = s ? nvme_subsystem_get_application(s) : NULL;
 		if (!app && nvme_ctrl_is_discovery_ctrl(c))
 			app = lookup_context(h->r, c);
 
-		/*
-		 * configuration is managed by an application,
-		 * refuse to act on subsystems which either have
-		 * no application set or which habe a different
-		 * application string.
-		 */
 		if (app && strcmp(app, root_app)) {
 			nvme_msg(h->r, LOG_INFO, "skip %s, not managed by %s\n",
-				 nvme_subsystem_get_nqn(s), root_app);
+				 s ? nvme_subsystem_get_nqn(s) :
+				     nvme_ctrl_get_subsysnqn(c), root_app);
 			errno = ENVME_CONNECT_IGNORED;
 			return -1;
 		}
@@ -1456,23 +1451,28 @@ static int uuid_from_dmi_entries(char *system_uuid)
 
 		if (de->d_name[0] == '.')
 			continue;
-		sprintf(filename, "%s/%s/type", entries_dir, de->d_name);
+		if (snprintf(filename, sizeof(filename), "%s/%s/type",
+			     entries_dir, de->d_name) >= (int)sizeof(filename))
+			continue;
 		f = open(filename, O_RDONLY);
 		if (f < 0)
 			continue;
-		len = read(f, buf, 512);
+		len = read(f, buf, sizeof(buf) - 1);
 		close(f);
 		if (len <= 0)
 			continue;
+		buf[len] = '\0';
 		if (sscanf(buf, "%d", &type) != 1)
 			continue;
 		if (type != DMI_SYSTEM_INFORMATION)
 			continue;
-		sprintf(filename, "%s/%s/raw", entries_dir, de->d_name);
+		if (snprintf(filename, sizeof(filename), "%s/%s/raw",
+			     entries_dir, de->d_name) >= (int)sizeof(filename))
+			continue;
 		f = open(filename, O_RDONLY);
 		if (f < 0)
 			continue;
-		len = read(f, buf, 512);
+		len = read(f, buf, sizeof(buf));
 		close(f);
 		if (len <= 0)
 			continue;
@@ -1787,7 +1787,7 @@ static int nvmf_dim(nvme_ctrl_t c, enum nvmf_dim_tas tas, __u8 trtype,
 		return -1;
 	}
 
-	if (strcmp(c->transport, "tcp")) {
+	if (!c->transport || strcmp(c->transport, "tcp")) {
 		nvme_msg(r, LOG_ERR,
 			 "%s: DIM only supported for TCP connections.\n",
 			 c->name);
