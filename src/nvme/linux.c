@@ -559,6 +559,11 @@ int nvme_set_attr(const char *dir, const char *attr, const char *value)
 	_cleanup_free_ char *path = NULL;
 	int ret;
 
+	if (!dir || !attr || !value) {
+		errno = EINVAL;
+		return -1;
+	}
+
 	ret = asprintf(&path, "%s/%s", dir, attr);
 	if (ret < 0)
 		return -1;
@@ -599,6 +604,11 @@ char *nvme_get_attr(const char *dir, const char *attr)
 {
 	_cleanup_free_ char *path = NULL;
 	int ret;
+
+	if (!dir || !attr) {
+		errno = EINVAL;
+		return NULL;
+	}
 
 	ret = asprintf(&path, "%s/%s", dir, attr);
 	if (ret < 0) {
