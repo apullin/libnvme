@@ -192,7 +192,7 @@ struct nvme_mi_msg_resp_mpr {
 	struct nvme_mi_msg_hdr hdr;
 	__u8	status;
 	__u8	rsvd0;
-	__u16	mprt;
+	__le16	mprt;
 };
 
 /* Check if this response was a More Processing Required response; if so,
@@ -235,7 +235,7 @@ static bool nvme_mi_mctp_resp_is_mpr(void *buf, size_t len,
 		return false;
 
 	if (mpr_time)
-		*mpr_time = cpu_to_le16(msg->mprt) * 100;
+		*mpr_time = le16_to_cpu(msg->mprt) * 100;
 
 	return true;
 }
@@ -404,7 +404,9 @@ static int nvme_mi_mctp_aem_read(struct nvme_mi_ep *ep,
 	resp_data_len = resp->data_len;
 	if (resp_data_len > len)
 		resp_data_len = len;
-	memcpy(resp->data, mctp->resp_buf_aem + resp_hdr_len, resp_data_len);
+	if (resp_data_len && resp->data)
+		memcpy(resp->data, mctp->resp_buf_aem + resp_hdr_len,
+		       resp_data_len);
 	resp->data_len = resp_data_len;
 
 	resp->mic = le32_to_cpu(mic);
@@ -633,7 +635,10 @@ retry:
 	resp_data_len = resp->data_len;
 	if (resp_data_len > len)
 		resp_data_len = len;
-	memcpy(resp->data, mctp->resp_buf + resp_hdr_len, resp_data_len);
+	/* Commands without response data pass resp->data == NULL; avoid memcpy UB */
+	if (resp_data_len && resp->data)
+		memcpy(resp->data, mctp->resp_buf + resp_hdr_len,
+		       resp_data_len);
 	resp->data_len = resp_data_len;
 
 	resp->mic = le32_to_cpu(mic);
@@ -654,8 +659,10 @@ static void nvme_mi_mctp_close(struct nvme_mi_ep *ep)
 		return;
 
 	mctp = ep->transport_data;
-	close(mctp->sd);
-	close(mctp->sd_aem);
+	if (mctp->sd >= 0)
+		close(mctp->sd);
+	if (mctp->sd_aem >= 0)
+		close(mctp->sd_aem);
 	free(ep->aem_ctx);
 	free(mctp->resp_buf);
 	free(mctp->resp_buf_aem);
@@ -857,7 +864,7 @@ static int handle_mctp_endpoint(nvme_root_t root, const char* objpath,
 	int rc = 0;
 
 	/* for each property */
-	for (;;) {
+	while (dbus_message_iter_get_arg_type(props) != DBUS_TYPE_INVALID) {
 		DBusMessageIter prop, val;
 		const char *propname;
 
@@ -886,7 +893,14 @@ static int handle_mctp_endpoint(nvme_root_t root, const char* objpath,
 			have_eid = true;
 
 		} else if (!strcmp(propname, "NetworkId")) {
-			rc = read_variant_basic(&val, DBUS_TYPE_INT32, &net);
+			if (dbus_object_is_type(&val, DBUS_TYPE_UINT32)) {
+				uint32_t unet;
+
+				rc = read_variant_basic(&val, DBUS_TYPE_UINT32, &unet);
+				net = (int)unet;
+			} else {
+				rc = read_variant_basic(&val, DBUS_TYPE_INT32, &net);
+			}
 			have_net = true;
 
 		} else if (!strcmp(propname, "SupportedMessageTypes")) {
@@ -896,8 +910,7 @@ static int handle_mctp_endpoint(nvme_root_t root, const char* objpath,
 		if (rc)
 			return rc;
 
-		if (!dbus_message_iter_next(props))
-			break;
+		dbus_message_iter_next(props);
 	}
 
 	if (have_nvmemi) {
@@ -946,7 +959,7 @@ static int handle_mctp_obj(nvme_root_t root, DBusMessageIter *obj)
 	dbus_message_iter_recurse(obj, &intfs);
 
 	/* for each interface */
-	for (;;) {
+	while (dbus_message_iter_get_arg_type(&intfs) != DBUS_TYPE_INVALID) {
 		DBusMessageIter props, intf;
 		const char *intfname;
 
@@ -961,8 +974,7 @@ static int handle_mctp_obj(nvme_root_t root, DBusMessageIter *obj)
 		dbus_message_iter_get_basic(&intf, &intfname);
 
 		if (strcmp(intfname, MCTP_DBUS_IFACE_ENDPOINT)) {
-			if (!dbus_message_iter_next(&intfs))
-				break;
+			dbus_message_iter_next(&intfs);
 			continue;
 		}
 
@@ -1042,7 +1054,7 @@ nvme_root_t nvme_mi_scan_mctp(void)
 
 	rc = 0;
 
-	for (;;) {
+	while (dbus_message_iter_get_arg_type(&objs) != DBUS_TYPE_INVALID) {
 		DBusMessageIter ent;
 
 		dbus_message_iter_recurse(&objs, &ent);
@@ -1051,8 +1063,7 @@ nvme_root_t nvme_mi_scan_mctp(void)
 		if (rc)
 			break;
 
-		if (!dbus_message_iter_next(&objs))
-			break;
+		dbus_message_iter_next(&objs);
 	}
 
 out:
