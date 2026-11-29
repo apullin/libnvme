@@ -643,19 +643,21 @@ static int build_options(nvme_host_t h, nvme_ctrl_t c, char **argstr)
 
 	if (cfg->tls && cfg->concat) {
 		nvme_msg(h->r, LOG_ERR, "cannot specify --tls and --concat together\n");
-		return -ENVME_CONNECT_INVAL;
+		errno = ENVME_CONNECT_INVAL;
+		goto err_free;
 	}
 
 	if (cfg->concat && !hostkey) {
 		nvme_msg(h->r, LOG_ERR, "required argument [--dhchap-secret | -S] not specified with --concat\n");
-		return -ENVME_CONNECT_INVAL;
+		errno = ENVME_CONNECT_INVAL;
+		goto err_free;
 	}
 
 	if (cfg->tls) {
 		ret = __nvme_import_keys_from_config(h, c, &keyring_id, &key_id);
 		if (ret) {
 			errno = -ret;
-			return -1;
+			goto err_free;
 		}
 
 		if (key_id == 0) {
@@ -721,12 +723,16 @@ static int build_options(nvme_host_t h, nvme_ctrl_t c, char **argstr)
 	    (!strcmp(transport, "tcp") &&
 	     add_bool_argument(r, argstr, tls, cfg->tls)) ||
 	    (!strcmp(transport, "tcp") &&
-	     add_bool_argument(r, argstr, concat, cfg->concat))) {
-		free(*argstr);
-		return -1;
-	}
+	     add_bool_argument(r, argstr, concat, cfg->concat)))
+		goto err_free;
 
 	return 0;
+
+err_free:
+	/* Clear *argstr so callers using _cleanup_free_ cannot double-free it */
+	free(*argstr);
+	*argstr = NULL;
+	return -1;
 }
 
 #define parse_option(r, v, name)	   \
