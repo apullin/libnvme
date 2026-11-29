@@ -1317,17 +1317,20 @@ int nvme_mi_admin_security_send(nvme_mi_ctrl_t ctrl,
 	nvme_mi_admin_init_req(ctrl->ep, &req, &req_hdr, ctrl->id,
 			       nvme_admin_security_send);
 
+	req_hdr.cdw1 = cpu_to_le32(args->nsid);
 	req_hdr.cdw10 = cpu_to_le32(args->secp << 24 |
 				    args->spsp1 << 16 |
 				    args->spsp0 << 8 |
 				    args->nssf);
 
-	req_hdr.cdw11 = cpu_to_le32(args->data_len & 0xffffffff);
+	req_hdr.cdw11 = cpu_to_le32(args->tl);
 
-	req_hdr.flags = 0x1;
-	req_hdr.dlen = cpu_to_le32(args->data_len & 0xffffffff);
-	req.data = args->data;
-	req.data_len = args->data_len;
+	if (args->data_len) {
+		req_hdr.flags = 0x1;
+		req_hdr.dlen = cpu_to_le32(args->data_len & 0xffffffff);
+		req.data = args->data;
+		req.data_len = args->data_len;
+	}
 
 	nvme_mi_admin_init_resp(&resp, &resp_hdr);
 
@@ -1361,15 +1364,18 @@ int nvme_mi_admin_security_recv(nvme_mi_ctrl_t ctrl,
 	nvme_mi_admin_init_req(ctrl->ep, &req, &req_hdr, ctrl->id,
 			       nvme_admin_security_recv);
 
+	req_hdr.cdw1 = cpu_to_le32(args->nsid);
 	req_hdr.cdw10 = cpu_to_le32(args->secp << 24 |
 				    args->spsp1 << 16 |
 				    args->spsp0 << 8 |
 				    args->nssf);
 
-	req_hdr.cdw11 = cpu_to_le32(args->data_len & 0xffffffff);
+	req_hdr.cdw11 = cpu_to_le32(args->al);
 
-	req_hdr.flags = 0x1;
-	req_hdr.dlen = cpu_to_le32(args->data_len & 0xffffffff);
+	if (args->data_len) {
+		req_hdr.flags = 0x1;
+		req_hdr.dlen = cpu_to_le32(args->data_len & 0xffffffff);
+	}
 
 	nvme_mi_admin_init_resp(&resp, &resp_hdr);
 	resp.data = args->data;
@@ -1659,7 +1665,7 @@ int nvme_mi_admin_fw_download(nvme_mi_ctrl_t ctrl,
 	if (rc)
 		return rc;
 
-	return nvme_mi_admin_parse_status(&resp, NULL);
+	return nvme_mi_admin_parse_status(&resp, args->result);
 }
 
 int nvme_mi_admin_fw_commit(nvme_mi_ctrl_t ctrl,
@@ -1689,19 +1695,22 @@ int nvme_mi_admin_fw_commit(nvme_mi_ctrl_t ctrl,
 	if (rc)
 		return rc;
 
-	return nvme_mi_admin_parse_status(&resp, NULL);
+	return nvme_mi_admin_parse_status(&resp, args->result);
 }
 
 int nvme_mi_admin_format_nvm(nvme_mi_ctrl_t ctrl,
 			     struct nvme_format_nvm_args *args)
 {
+	const size_t size_v1 = sizeof_args(struct nvme_format_nvm_args, lbaf, __u64);
+	const size_t size_v2 = sizeof_args(struct nvme_format_nvm_args, lbafu, __u64);
 	struct nvme_mi_admin_resp_hdr resp_hdr;
 	struct nvme_mi_admin_req_hdr req_hdr;
 	struct nvme_mi_resp resp;
 	struct nvme_mi_req req;
+	__u32 cdw10;
 	int rc;
 
-	if (args->args_size < sizeof(*args)) {
+	if (args->args_size < size_v1 || args->args_size > size_v2) {
 		errno = EINVAL;
 		return -1;
 	}
@@ -1709,13 +1718,16 @@ int nvme_mi_admin_format_nvm(nvme_mi_ctrl_t ctrl,
 	nvme_mi_admin_init_req(ctrl->ep, &req, &req_hdr, ctrl->id,
 			       nvme_admin_format_nvm);
 
+	cdw10 = ((args->ses & 0x7) << 9)
+		| ((args->pil & 0x1) << 8)
+		| ((args->pi & 0x7) << 5)
+		| ((args->mset & 0x1) << 4)
+		| ((args->lbaf & 0xf) << 0);
+	if (args->args_size == size_v2)
+		cdw10 |= (args->lbafu & 0x3) << 12;
+
 	req_hdr.cdw1 = cpu_to_le32(args->nsid);
-	req_hdr.cdw10 = cpu_to_le32(((args->lbafu & 0x3) << 12)
-				    | ((args->ses & 0x7) << 9)
-				    | ((args->pil & 0x1) << 8)
-				    | ((args->pi & 0x7) << 5)
-				    | ((args->mset & 0x1) << 4)
-				    | ((args->lbaf & 0xf) << 0));
+	req_hdr.cdw10 = cpu_to_le32(cdw10);
 
 	nvme_mi_admin_init_resp(&resp, &resp_hdr);
 
@@ -1729,13 +1741,16 @@ int nvme_mi_admin_format_nvm(nvme_mi_ctrl_t ctrl,
 int nvme_mi_admin_sanitize_nvm(nvme_mi_ctrl_t ctrl,
 			       struct nvme_sanitize_nvm_args *args)
 {
+	const size_t size_v1 = sizeof_args(struct nvme_sanitize_nvm_args, nodas, __u64);
+	const size_t size_v2 = sizeof_args(struct nvme_sanitize_nvm_args, emvs, __u64);
 	struct nvme_mi_admin_resp_hdr resp_hdr;
 	struct nvme_mi_admin_req_hdr req_hdr;
 	struct nvme_mi_resp resp;
 	struct nvme_mi_req req;
+	__u32 cdw10;
 	int rc;
 
-	if (args->args_size < sizeof(*args)) {
+	if (args->args_size < size_v1 || args->args_size > size_v2) {
 		errno = EINVAL;
 		return -1;
 	}
@@ -1743,11 +1758,15 @@ int nvme_mi_admin_sanitize_nvm(nvme_mi_ctrl_t ctrl,
 	nvme_mi_admin_init_req(ctrl->ep, &req, &req_hdr, ctrl->id,
 			       nvme_admin_sanitize_nvm);
 
-	req_hdr.cdw10 = cpu_to_le32(((args->nodas ? 1 : 0) << 9)
-				    | ((args->oipbp ? 1 : 0) << 8)
-				    | ((args->owpass & 0xf) << 4)
-				    | ((args->ause ? 1 : 0) << 3)
-				    | ((args->sanact & 0x7) << 0));
+	cdw10 = ((args->nodas ? 1 : 0) << 9)
+		| ((args->oipbp ? 1 : 0) << 8)
+		| ((args->owpass & 0xf) << 4)
+		| ((args->ause ? 1 : 0) << 3)
+		| ((args->sanact & 0x7) << 0);
+	if (args->args_size == size_v2)
+		cdw10 |= (args->emvs ? 1 : 0) << 10;
+
+	req_hdr.cdw10 = cpu_to_le32(cdw10);
 	req_hdr.cdw11 = cpu_to_le32(args->ovrpat);
 
 	nvme_mi_admin_init_resp(&resp, &resp_hdr);

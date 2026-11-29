@@ -658,6 +658,7 @@ int do_security_info(nvme_mi_ep_t ep, int argc, char **argv)
 	args.args_size = sizeof(args);
 	args.data = &proto_info;
 	args.data_len = sizeof(proto_info);
+	args.al = sizeof(proto_info);
 
 	rc = nvme_mi_admin_security_recv(ctrl, &args);
 	if (rc) {
