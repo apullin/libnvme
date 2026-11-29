@@ -241,6 +241,9 @@ static struct nvme_fabrics_config *merge_config(nvme_ctrl_t c,
 {
 	struct nvme_fabrics_config *ctrl_cfg = nvme_ctrl_get_config(c);
 
+	if (!cfg)
+		return ctrl_cfg;
+
 	MERGE_CFG_OPTION_STR(ctrl_cfg, cfg, host_traddr, NULL);
 	MERGE_CFG_OPTION_STR(ctrl_cfg, cfg, host_iface, NULL);
 	MERGE_CFG_OPTION(ctrl_cfg, cfg, nr_io_queues, 0);
@@ -280,7 +283,12 @@ static struct nvme_fabrics_config *merge_config(nvme_ctrl_t c,
 	} while (0)
 void nvmf_update_config(nvme_ctrl_t c, const struct nvme_fabrics_config *cfg)
 {
-	struct nvme_fabrics_config *ctrl_cfg = nvme_ctrl_get_config(c);
+	struct nvme_fabrics_config *ctrl_cfg;
+
+	if (!c || !cfg)
+		return;
+
+	ctrl_cfg = nvme_ctrl_get_config(c);
 
 	UPDATE_CFG_OPTION_STR(ctrl_cfg, cfg, host_traddr, NULL);
 	UPDATE_CFG_OPTION_STR(ctrl_cfg, cfg, host_iface, NULL);
@@ -1029,6 +1037,11 @@ int nvmf_connect_ctrl(nvme_ctrl_t c)
 	_cleanup_free_ char *argstr = NULL;
 	int ret;
 
+	if (!c || !c->s || !c->s->h) {
+		errno = EINVAL;
+		return -1;
+	}
+
 	ret = build_options(c->s->h, c, &argstr);
 	if (ret)
 		return ret;
@@ -1137,7 +1150,8 @@ nvme_ctrl_t nvmf_connect_disc_entry(nvme_host_t h,
 		 "(transport: %s, traddr: %s, trsvcid %s)\n",
 		 transport, traddr, trsvcid);
 	c = nvme_create_ctrl(h->r, subnqn_buf, transport, traddr,
-			     cfg->host_traddr, cfg->host_iface, trsvcid);
+			     cfg ? cfg->host_traddr : NULL,
+			     cfg ? cfg->host_iface : NULL, trsvcid);
 	if (!c) {
 		nvme_msg(h->r, LOG_DEBUG, "skipping discovery entry, "
 			 "failed to allocate %s controller with traddr %s\n",
@@ -1186,7 +1200,8 @@ nvme_ctrl_t nvmf_connect_disc_entry(nvme_host_t h,
 	if (!ret)
 		return c;
 
-	if (errno == EINVAL && c->cfg.disable_sqflow) {
+	if ((errno == EINVAL || errno == ENVME_CONNECT_INVAL) &&
+	    c->cfg.disable_sqflow) {
 		errno = 0;
 		/* disable_sqflow is unrecognized option on older kernels */
 		nvme_msg(h->r, LOG_INFO, "failed to connect controller, "
@@ -1634,6 +1649,9 @@ char *nvmf_hostid_from_file()
 	return nvmf_read_file(NVMF_HOSTID_FILE, NVMF_HOSTID_SIZE);
 }
 
+#define NVMF_EXAT_MAX_VAL_LEN \
+	(UINT16_MAX - sizeof(struct nvmf_ext_attr) - (sizeof(__u32) - 1))
+
 /**
  * nvmf_get_tel() - Calculate the amount of memory needed for a DIE.
  * @hostsymname:	Symbolic name (may be NULL)
@@ -1647,7 +1665,7 @@ char *nvmf_hostid_from_file()
 static __u32 nvmf_get_tel(const char *hostsymname)
 {
 	__u32 tel = sizeof(struct nvmf_ext_die);
-	__u16 len;
+	size_t len;
 
 	/* Host ID is mandatory */
 	tel += nvmf_exat_size(NVME_UUID_LEN);
@@ -1795,6 +1813,16 @@ static int nvmf_dim(nvme_ctrl_t c, enum nvmf_dim_tas tas, __u8 trtype,
 		return -1;
 	}
 
+	/* Bound hostsymname so 16-bit EXAT length rounding cannot wrap */
+	if (c->s->h->hostsymname &&
+	    strlen(c->s->h->hostsymname) > NVMF_EXAT_MAX_VAL_LEN) {
+		nvme_msg(r, LOG_ERR,
+			 "%s: hostsymname exceeds maximum EXAT length.\n",
+			 c->name);
+		errno = EINVAL;
+		return -1;
+	}
+
 	/* Register one Discovery Information Entry (DIE) of size TEL */
 	tel = nvmf_get_tel(c->s->h->hostsymname);
 	tdl = sizeof(struct nvmf_dim_data) + tel;
@@ -1913,9 +1941,15 @@ static int nvme_fetch_cntrltype_dctype_from_id(nvme_ctrl_t c)
 
 bool nvmf_is_registration_supported(nvme_ctrl_t c)
 {
+	if (!c)
+		return false;
+
 	if (!c->cntrltype || !c->dctype)
 		if (nvme_fetch_cntrltype_dctype_from_id(c))
 			return false;
+
+	if (!c->dctype)
+		return false;
 
 	return !strcmp(c->dctype, "ddc") || !strcmp(c->dctype, "cdc");
 }
