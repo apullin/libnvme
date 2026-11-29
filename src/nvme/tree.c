@@ -703,12 +703,21 @@ struct nvme_subsystem *nvme_alloc_subsystem(struct nvme_host *h,
 {
 	struct nvme_subsystem *s;
 
+	if (!subsysnqn) {
+		errno = EINVAL;
+		return NULL;
+	}
+
 	s = calloc(1, sizeof(*s));
 	if (!s)
 		return NULL;
 
 	s->h = h;
 	s->subsysnqn = strdup(subsysnqn);
+	if (!s->subsysnqn) {
+		free(s);
+		return NULL;
+	}
 	if (name)
 		nvme_init_subsystem(s, name);
 	list_head_init(&s->ctrls);
@@ -2349,7 +2358,7 @@ void nvme_rescan_ctrl(struct nvme_ctrl *c)
 {
 	nvme_root_t r = c && c->s && c->s->h ? c->s->h->r : NULL;
 
-	if (!c || !c->s || !c->sysfs_dir)
+	if (!r || !c->sysfs_dir)
 		return;
 	nvme_ctrl_scan_namespaces(r, c);
 	nvme_ctrl_scan_paths(r, c);

@@ -890,18 +890,19 @@ static int handle_mctp_endpoint(nvme_root_t root, const char* objpath,
 
 		if (!strcmp(propname, "EID")) {
 			rc = read_variant_basic(&val, DBUS_TYPE_BYTE, &eid);
-			have_eid = true;
+			have_eid = !rc;
 
 		} else if (!strcmp(propname, "NetworkId")) {
 			if (dbus_object_is_type(&val, DBUS_TYPE_UINT32)) {
-				uint32_t unet;
+				uint32_t unet = 0;
 
 				rc = read_variant_basic(&val, DBUS_TYPE_UINT32, &unet);
-				net = (int)unet;
+				if (!rc)
+					net = (int)unet;
 			} else {
 				rc = read_variant_basic(&val, DBUS_TYPE_INT32, &net);
 			}
-			have_net = true;
+			have_net = !rc;
 
 		} else if (!strcmp(propname, "SupportedMessageTypes")) {
 			have_nvmemi = has_message_type(&val, MCTP_TYPE_NVME);
