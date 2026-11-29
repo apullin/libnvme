@@ -342,7 +342,7 @@ static void test_fw_commit(void)
 
 	struct mock_cmd mock_admin_cmd = {
 		.opcode = nvme_admin_fw_commit,
-		.cdw10 = (!!args.bpid << 31) | (args.action << 3) | args.slot,
+		.cdw10 = ((__u32)!!args.bpid << 31) | (args.action << 3) | args.slot,
 	};
 
 	int err;
@@ -377,7 +377,7 @@ static void test_security_send(void)
 		.opcode = nvme_admin_security_send,
 		.nsid = TEST_NSID,
 		.cdw10 = args.nssf | (args.spsp0 << 8) | (args.spsp1 << 16) |
-			 (args.secp << 24),
+			 ((__u32)args.secp << 24),
 		.cdw11 = args.tl,
 		.data_len = args.data_len,
 		.in_data = &data,
@@ -418,7 +418,7 @@ static void test_security_receive(void)
 		.opcode = nvme_admin_security_recv,
 		.nsid = TEST_NSID,
 		.cdw10 = args.nssf | (args.spsp0 << 8) | (args.spsp1 << 16) |
-			 (args.secp << 24),
+			 ((__u32)args.secp << 24),
 		.cdw11 = args.al,
 		.data_len = args.data_len,
 		.out_data = &expected_data,
@@ -468,7 +468,7 @@ static void test_get_lba_status(void)
 		.cdw10 = args.slba & 0xffffffff,
 		.cdw11 = args.slba >> 32,
 		.cdw12 = args.mndw,
-		.cdw13 = args.rl | (args.atype << 24),
+		.cdw13 = args.rl | ((__u32)args.atype << 24),
 		.data_len = (args.mndw + 1) << 2,
 		.out_data = expected_lbas,
 	};
@@ -1027,9 +1027,9 @@ static void test_compare(void)
 		.nsid = TEST_NSID,
 		.cdw10 = args.slba & 0xffffffff,
 		.cdw11 = args.slba >> 32,
-		.cdw12 = args.nlb | (args.control << 16),
-		.cdw13 = args.dsm | (args.dspec << 16),
-		.cdw15 = args.apptag | (args.appmask << 16),
+		.cdw12 = args.nlb | ((__u32)args.control << 16),
+		.cdw13 = args.dsm | ((__u32)args.dspec << 16),
+		.cdw15 = args.apptag | ((__u32)args.appmask << 16),
 		.data_len = sizeof(data),
 		.in_data = &data,
 	};
@@ -1073,9 +1073,9 @@ static void test_write_zeros(void)
 		.nsid = TEST_NSID,
 		.cdw10 = args.slba & 0xffffffff,
 		.cdw11 = args.slba >> 32,
-		.cdw12 = args.nlb | (args.control << 16),
-		.cdw13 = args.dsm | (args.dspec << 16),
-		.cdw15 = args.apptag | (args.appmask << 16),
+		.cdw12 = args.nlb | ((__u32)args.control << 16),
+		.cdw13 = args.dsm | ((__u32)args.dspec << 16),
+		.cdw15 = args.apptag | ((__u32)args.appmask << 16),
 		.data_len = sizeof(data),
 		.in_data = &data,
 	};
@@ -1165,9 +1165,9 @@ static void test_verify(void)
 		.nsid = TEST_NSID,
 		.cdw10 = args.slba & 0xffffffff,
 		.cdw11 = args.slba >> 32,
-		.cdw12 = args.nlb | (args.control << 16),
-		.cdw13 = args.dsm | (args.dspec << 16),
-		.cdw15 = args.apptag | (args.appmask << 16),
+		.cdw12 = args.nlb | ((__u32)args.control << 16),
+		.cdw13 = args.dsm | ((__u32)args.dspec << 16),
+		.cdw15 = args.apptag | ((__u32)args.appmask << 16),
 		.data_len = sizeof(data),
 		.in_data = &data,
 	};
@@ -1253,8 +1253,9 @@ static void test_copy(void)
 		.cdw12 = ((args.nr - 1) & 0xff) | ((args.format & 0xf) << 8) |
 			 ((args.prinfor & 0xf) << 12) |
 			 ((args.dtype & 0xf) << 20) |
-			 ((args.prinfow & 0xf) << 26) |
-			 ((args.fua & 0x1) << 30) | ((args.lr & 0x1) << 31),
+			 ((__u32)(args.prinfow & 0xf) << 26) |
+			 ((__u32)(args.fua & 0x1) << 30) |
+			 ((__u32)(args.lr & 0x1) << 31),
 		.data_len = args.nr * sizeof(struct nvme_copy_range),
 		.in_data = args.copy,
 	};
@@ -1326,7 +1327,7 @@ static void test_resv_register(void)
 		.opcode = nvme_cmd_resv_register,
 		.nsid = TEST_NSID,
 		.cdw10 = (args.rrega & 0x7) | (args.iekey ? 1 << 3 : 0) |
-			 (args.cptpl << 30),
+			 ((__u32)args.cptpl << 30),
 		.data_len = sizeof(payload),
 		.in_data = payload,
 	};
@@ -1685,8 +1686,8 @@ static void test_lm_migration_recv(void)
 	struct mock_cmd mock_admin_cmd = {
 		.opcode = nvme_admin_migration_receive,
 		.cdw10 = args.sel | (args.mos << 16),
-		.cdw11 = args.cntlid | (args.csuuidi << 16) |
-			 (args.csuidxp << 24),
+		.cdw11 = args.cntlid | ((__u32)args.csuuidi << 16) |
+			 ((__u32)args.csuidxp << 24),
 		.cdw12 = (__u32)args.offset,
 		.cdw13 = (__u32)(args.offset >> 32),
 		.cdw14 = args.uidx,

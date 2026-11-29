@@ -1528,7 +1528,7 @@ static void test_lm_set_features_ctrl_data_queue(void)
 		.opcode = nvme_admin_set_features,
 		.nsid = NVME_NSID_NONE,
 		.cdw10 = NVME_FEAT_FID_CTRL_DATA_QUEUE,
-		.cdw11 = TEST_CDQID | etpt << 31,
+		.cdw11 = TEST_CDQID | (__u32)etpt << 31,
 		.cdw12 = hp,
 		.cdw13 = tpt,
 		.result = TEST_RESULT,
