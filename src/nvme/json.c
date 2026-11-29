@@ -8,6 +8,7 @@
 
 #include <stdio.h>
 #include <errno.h>
+#include <limits.h>
 #include <string.h>
 #include <unistd.h>
 #include <fcntl.h>
@@ -43,12 +44,13 @@ static void json_update_attributes(nvme_ctrl_t c,
 				       keep_alive_tmo, val_obj);
 		JSON_UPDATE_INT_OPTION(cfg, key_str,
 				       reconnect_delay, val_obj);
+		/* Apply config file value only while ctrl still holds its default */
 		if (!strcmp("ctrl_loss_tmo", key_str) &&
-		    cfg->ctrl_loss_tmo != NVMF_DEF_CTRL_LOSS_TMO)
+		    cfg->ctrl_loss_tmo == NVMF_DEF_CTRL_LOSS_TMO)
 			cfg->ctrl_loss_tmo = json_object_get_int(val_obj);
 		JSON_UPDATE_INT_OPTION(cfg, key_str,
 				       fast_io_fail_tmo, val_obj);
-		if (!strcmp("tos", key_str) && cfg->tos != -1)
+		if (!strcmp("tos", key_str) && cfg->tos == -1)
 			cfg->tos = json_object_get_int(val_obj);
 		JSON_UPDATE_BOOL_OPTION(cfg, key_str,
 					duplicate_connect, val_obj);
@@ -64,10 +66,12 @@ static void json_update_attributes(nvme_ctrl_t c,
 					concat, val_obj);
 		if (!strcmp("persistent", key_str) &&
 		    !nvme_ctrl_is_persistent(c))
-			nvme_ctrl_set_persistent(c, true);
+			nvme_ctrl_set_persistent(c,
+				json_object_get_boolean(val_obj));
 		if (!strcmp("discovery", key_str) &&
 		    !nvme_ctrl_is_discovery_ctrl(c))
-			nvme_ctrl_set_discovery_ctrl(c, true);
+			nvme_ctrl_set_discovery_ctrl(c,
+				json_object_get_boolean(val_obj));
 		if (!strcmp("keyring", key_str))
 			nvme_ctrl_set_keyring(c,
 				json_object_get_string(val_obj));
@@ -89,6 +93,8 @@ static void json_parse_port(nvme_subsystem_t s, struct json_object *port_obj)
 	const char *transport, *traddr = NULL;
 	const char *host_traddr = NULL, *host_iface = NULL, *trsvcid = NULL;
 
+	if (!json_object_is_type(port_obj, json_type_object))
+		return;
 	attr_obj = json_object_object_get(port_obj, "transport");
 	if (!attr_obj)
 		return;
@@ -138,10 +144,14 @@ static void json_parse_subsys(nvme_host_t h, struct json_object *subsys_obj)
 	const char *nqn;
 	int p;
 
+	if (!json_object_is_type(subsys_obj, json_type_object))
+		return;
 	nqn_obj = json_object_object_get(subsys_obj, "nqn");
 	if (!nqn_obj)
 		return;
 	nqn = json_object_get_string(nqn_obj);
+	if (!nqn)
+		return;
 	s = nvme_lookup_subsystem(h, NULL, nqn);
 	if (!s)
 		return;
@@ -150,7 +160,7 @@ static void json_parse_subsys(nvme_host_t h, struct json_object *subsys_obj)
 		nvme_subsystem_set_application(s, json_object_get_string(app_obj));
 
 	port_array = json_object_object_get(subsys_obj, "ports");
-	if (!port_array)
+	if (!port_array || !json_object_is_type(port_array, json_type_array))
 		return;
 	for (p = 0; p < json_object_array_length(port_array); p++) {
 		struct json_object *port_obj;
@@ -168,6 +178,8 @@ static void json_parse_host(nvme_root_t r, struct json_object *host_obj)
 	const char *hostnqn, *hostid = NULL;
 	int s;
 
+	if (!json_object_is_type(host_obj, json_type_object))
+		return;
 	attr_obj = json_object_object_get(host_obj, "hostnqn");
 	if (!attr_obj)
 		return;
@@ -176,6 +188,8 @@ static void json_parse_host(nvme_root_t r, struct json_object *host_obj)
 	if (attr_obj)
 		hostid = json_object_get_string(attr_obj);
 	h = nvme_lookup_host(r, hostnqn, hostid);
+	if (!h)
+		return;
 	attr_obj = json_object_object_get(host_obj, "dhchap_key");
 	if (attr_obj)
 		nvme_host_set_dhchap_key(h, json_object_get_string(attr_obj));
@@ -186,7 +200,7 @@ static void json_parse_host(nvme_root_t r, struct json_object *host_obj)
 	if (attr_obj)
 		nvme_host_set_pdc_enabled(h, json_object_get_boolean(attr_obj));
 	subsys_array = json_object_object_get(host_obj, "subsystems");
-	if (!subsys_array)
+	if (!subsys_array || !json_object_is_type(subsys_array, json_type_array))
 		return;
 	for (s = 0; s < json_object_array_length(subsys_array); s++) {
 		subsys_obj = json_object_array_get_idx(subsys_array, s);
@@ -204,11 +218,13 @@ static struct json_object *parse_json(nvme_root_t r, int fd)
 	struct json_object *obj;
 	char *str = NULL;
 	_cleanup_tokener_ json_tokener *tok = NULL;
-	int ret;
+	ssize_t ret;
 	_cleanup_free_ void *ptr = NULL;
-	int len = 0;
+	size_t len = 0;
 
 	while ((ret = read(fd, buf, JSON_FILE_BUF_SIZE)) > 0) {
+		if ((size_t)ret > (size_t)INT_MAX - len)
+			return NULL;
 		str = realloc(ptr, len + ret);
 		if (!str)
 			return NULL;
@@ -227,7 +243,7 @@ static struct json_object *parse_json(nvme_root_t r, int fd)
 	/* Enforce correctly formatted JSON */
 	tok->flags = JSON_TOKENER_STRICT;
 
-	obj = json_tokener_parse_ex(tok, str, len);
+	obj = json_tokener_parse_ex(tok, str, (int)len);
 	if (!obj)
 		nvme_msg(r, LOG_DEBUG, "JSON parsing failed: %s\n",
 			 json_util_get_last_err());
@@ -287,7 +303,7 @@ static void json_update_port(struct json_object *ctrl_array, nvme_ctrl_t c)
 	const char *transport, *value;
 
 	transport = nvme_ctrl_get_transport(c);
-	if (!strcmp(transport, "pcie")) {
+	if (!transport || !strcmp(transport, "pcie")) {
 		json_object_put(port_obj);
 		return;
 	}
@@ -363,12 +379,14 @@ static void json_update_subsys(struct json_object *subsys_array,
 {
 	nvme_ctrl_t c;
 	const char *subsysnqn = nvme_subsystem_get_nqn(s), *app;
-	struct json_object *subsys_obj = json_object_new_object();
+	struct json_object *subsys_obj;
 	struct json_object *port_array;
 
 	/* Skip discovery subsystems as the nqn is not unique */
-	if (!strcmp(subsysnqn, NVME_DISC_SUBSYS_NAME))
+	if (!subsysnqn || !strcmp(subsysnqn, NVME_DISC_SUBSYS_NAME))
 		return;
+
+	subsys_obj = json_object_new_object();
 
 	json_object_object_add(subsys_obj, "nqn",
 			       json_object_new_string(subsysnqn));
