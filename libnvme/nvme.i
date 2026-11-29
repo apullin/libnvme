@@ -19,6 +19,21 @@
 %rename(subsystem) nvme_subsystem;
 %rename(ns)        nvme_ns;
 
+%pythoncode %{
+import weakref as _weakref
+
+def _track_tree_child(parent, child):
+    if child is None or parent is None:
+        return
+    root_obj = getattr(parent, "_root_ref", parent)
+    child._root_ref = root_obj
+    ws = getattr(root_obj, "_tree_children", None)
+    if ws is None:
+        ws = _weakref.WeakSet()
+        root_obj._tree_children = ws
+    ws.add(child)
+%}
+
 %{
 	#include <ccan/list/list.h>
 	#include <ccan/endian/endian.h>
@@ -34,8 +49,18 @@
 	static int discover_err = 0;
 
 	static void PyDict_SetItemStringDecRef(PyObject * p, const char *key, PyObject *val) {
+		if (!val) {
+			PyErr_Clear();
+			return;
+		}
 		PyDict_SetItemString(p, key, val); /* Does NOT steal reference to val .. */
 		Py_XDECREF(val);                   /* .. therefore decrement ref. count. */
+	}
+	/* Use surrogateescape so raw firmware strings decode without raising */
+	static PyObject *py_unicode_or_null(const char *s) {
+		if (!s)
+			return NULL;
+		return PyUnicode_DecodeUTF8(s, strlen(s), "surrogateescape");
 	}
 	PyObject *hostnqn_from_file() {
 		char * val = nvmf_hostnqn_from_file();
@@ -105,13 +130,21 @@ PyObject *hostid_from_file();
 	memset(&temp, 0, sizeof(temp));
 	temp.tos = -1;
 	temp.ctrl_loss_tmo = NVMF_DEF_CTRL_LOSS_TMO;
-	while (PyDict_Next($input, &pos, &key, &value)) {
+	while (PyDict_Check($input) && PyDict_Next($input, &pos, &key, &value)) {
+		if (!PyUnicode_Check(key))
+			continue;
 		if (!PyUnicode_CompareWithASCIIString(key, "host_traddr")) {
-			temp.host_traddr = PyBytes_AsString(value);
+			temp.host_traddr = (char *)(PyUnicode_Check(value) ? PyUnicode_AsUTF8(value) :
+						    PyBytes_Check(value) ? PyBytes_AsString(value) : NULL);
+			if (PyErr_Occurred())
+				SWIG_fail;
 			continue;
 		}
 		if (!PyUnicode_CompareWithASCIIString(key, "host_iface")) {
-			temp.host_iface = PyBytes_AsString(value);
+			temp.host_iface = (char *)(PyUnicode_Check(value) ? PyUnicode_AsUTF8(value) :
+						   PyBytes_Check(value) ? PyBytes_AsString(value) : NULL);
+			if (PyErr_Occurred())
+				SWIG_fail;
 			continue;
 		}
 		if (!PyUnicode_CompareWithASCIIString(key, "nr_io_queues")) {
@@ -527,8 +560,18 @@ struct nvme_ns {
 	    h = nvme_first_host(self)
 	    while h:
 	        h._parent = self
+	        _track_tree_child(self, h)
 	        yield h
 	        h = nvme_next_host(self, h)
+	%}
+	%pythonprepend refresh_topology %{
+	    # Detach borrowed child wrappers before C frees their underlying nodes
+	    ws = getattr(self, "_tree_children", None)
+	    if ws is not None:
+	        for _ch in list(ws):
+	            _ch.thisown = False
+	            _ch.this = None
+	        ws.clear()
 	%}
 	void refresh_topology() {
 		nvme_refresh_topology($self);
@@ -558,7 +601,8 @@ struct nvme_ns {
 				   const char *hostsymname) {
 	if getattr(self, "this", None):
 		self.thisown = False
-		self.__parent = r  # Keep a reference to parent to ensure garbage collection happens in the right order}
+		self.__parent = r  # Keep a reference to parent to ensure garbage collection happens in the right order
+		_track_tree_child(r, self)}
 %extend nvme_host {
 	nvme_host(struct nvme_root *r,
 		  const char *hostnqn = NULL,
@@ -595,6 +639,7 @@ struct nvme_ns {
 	    s = nvme_first_subsystem(self)
 	    while s:
 	        s._parent = self
+	        _track_tree_child(self, s)
 	        yield s
 	        s = nvme_next_subsystem(self, s)
 	%}
@@ -614,7 +659,8 @@ struct nvme_ns {
 					     const char *name) {
     if getattr(self, "this", None):
         self.thisown = False
-        self.__parent = host  # Keep a reference to parent to ensure garbage collection happens in the right order}
+        self.__parent = host  # Keep a reference to parent to ensure garbage collection happens in the right order
+        _track_tree_child(host, self)}
 %extend nvme_subsystem {
 	nvme_subsystem(struct nvme_host *host,
 		       const char *subsysnqn,
@@ -639,6 +685,7 @@ struct nvme_ns {
 	    c = nvme_subsystem_first_ctrl(self)
 	    while c:
 	        c._parent = self
+	        _track_tree_child(self, c)
 	        yield c
 	        c = nvme_subsystem_next_ctrl(self, c)
 	%}
@@ -648,6 +695,7 @@ struct nvme_ns {
 	    ns = nvme_subsystem_first_ns(self)
 	    while ns:
 	        ns._parent = self
+	        _track_tree_child(self, ns)
 	        yield ns
 	        ns = nvme_subsystem_next_ns(self, ns)
 	%}
@@ -680,9 +728,12 @@ struct nvme_ns {
 
 %pythonappend nvme_ctrl::connect(struct nvme_host *h,
 				 struct nvme_fabrics_config *cfg) {
-    self.__host = h  # Keep a reference to parent to ensure ctrl obj gets GCed before host}
+    self.__host = h  # Keep a reference to parent to ensure ctrl obj gets GCed before host
+    _track_tree_child(h, self)}
 %pythonappend nvme_ctrl::init(struct nvme_host *h, int instance) {
-    self.__host = h  # Keep a reference to parent to ensure ctrl obj gets GCed before host}
+    if val:
+        self.__host = h  # Keep a reference to parent to ensure ctrl obj gets GCed before host
+        _track_tree_child(h, self)}
 %extend nvme_ctrl {
 	nvme_ctrl(struct nvme_root *r,
 		  const char *subsysnqn,
@@ -859,6 +910,7 @@ struct nvme_ns {
 	    ns = nvme_ctrl_first_ns(self)
 	    while ns:
 	        ns._parent = self
+	        _track_tree_child(self, ns)
 	        yield ns
 	        ns = nvme_ctrl_next_ns(self, ns)
 	%}
@@ -1003,7 +1055,8 @@ struct nvme_ns {
 			       unsigned int nsid) {
     if getattr(self, "this", None):
         self.thisown = False
-        self.__parent = s  # Keep a reference to parent to ensure garbage collection happens in the right order}
+        self.__parent = s  # Keep a reference to parent to ensure garbage collection happens in the right order
+        _track_tree_child(s, self)}
 %extend nvme_ns {
 	nvme_ns(struct nvme_subsystem *s,
 		unsigned int nsid) {
@@ -1041,14 +1094,16 @@ struct nvme_ns {
 		PyObject *output = PyDict_New();
 		PyObject *hfis = PyList_New(ss->num_hfis);
 
-		for (i = 0; i < ss->num_hfis; i++)
-			PyList_SetItem(hfis, i, PyLong_FromLong(ss->hfis[i]->index - 1)); /* steals ref. to object - no need to decref */
+		for (i = 0; i < ss->num_hfis; i++) {
+			int hfi_idx = (ss->hfis && ss->hfis[i]) ? (ss->hfis[i]->index - 1) : -1;
+			PyList_SetItem(hfis, i, PyLong_FromLong(hfi_idx)); /* steals ref. to object - no need to decref */
+		}
 
 		PyDict_SetItemStringDecRef(output, "hfi_indexes", hfis);
 
-		PyDict_SetItemStringDecRef(output, "trtype", PyUnicode_FromString(ss->transport));
-		PyDict_SetItemStringDecRef(output, "traddr", PyUnicode_FromString(ss->traddr));
-		PyDict_SetItemStringDecRef(output, "trsvcid", PyUnicode_FromString(ss->trsvcid));
+		PyDict_SetItemStringDecRef(output, "trtype", py_unicode_or_null(ss->transport));
+		PyDict_SetItemStringDecRef(output, "traddr", py_unicode_or_null(ss->traddr));
+		PyDict_SetItemStringDecRef(output, "trsvcid", py_unicode_or_null(ss->trsvcid));
 		PyDict_SetItemStringDecRef(output, "subsys_port_id", PyLong_FromLong(ss->subsys_port_id));
 		PyDict_SetItemStringDecRef(output, "nsid", PyLong_FromLong(ss->nsid));
 
@@ -1089,13 +1144,13 @@ struct nvme_ns {
 		}
 
 		if (ss->subsys_nqn)
-			PyDict_SetItemStringDecRef(output, "subsys_nqn", PyUnicode_FromString(ss->subsys_nqn));
+			PyDict_SetItemStringDecRef(output, "subsys_nqn", py_unicode_or_null(ss->subsys_nqn));
 
 		PyDict_SetItemStringDecRef(output, "controller_id", PyLong_FromLong(ss->controller_id));
 		PyDict_SetItemStringDecRef(output, "asqsz", PyLong_FromLong(ss->asqsz));
 
 		if (ss->dhcp_root_path_string)
-			PyDict_SetItemStringDecRef(output, "dhcp_root_path_string", PyUnicode_FromString(ss->dhcp_root_path_string));
+			PyDict_SetItemStringDecRef(output, "dhcp_root_path_string", py_unicode_or_null(ss->dhcp_root_path_string));
 
 		PyDict_SetItemStringDecRef(output, "pdu_header_digest_required", PyBool_FromLong(ss->pdu_header_digest_required));
 		PyDict_SetItemStringDecRef(output, "data_digest_required", PyBool_FromLong(ss->data_digest_required));
@@ -1107,7 +1162,7 @@ struct nvme_ns {
 	{
 		PyObject *output = PyDict_New();
 
-		PyDict_SetItemStringDecRef(output, "trtype", PyUnicode_FromString(hfi->transport));
+		PyDict_SetItemStringDecRef(output, "trtype", py_unicode_or_null(hfi->transport));
 
 		if (!strcmp(hfi->transport, "tcp")) {
 			PyDict_SetItemStringDecRef(output, "pcidev",
@@ -1128,16 +1183,16 @@ struct nvme_ns {
 
 			PyDict_SetItemStringDecRef(output, "vlan", PyLong_FromLong(hfi->tcp_info.vlan));
 			PyDict_SetItemStringDecRef(output, "ip_origin", PyLong_FromLong(hfi->tcp_info.ip_origin));
-			PyDict_SetItemStringDecRef(output, "ipaddr", PyUnicode_FromString(hfi->tcp_info.ipaddr));
+			PyDict_SetItemStringDecRef(output, "ipaddr", py_unicode_or_null(hfi->tcp_info.ipaddr));
 			PyDict_SetItemStringDecRef(output, "subnet_mask_prefix", PyLong_FromLong(hfi->tcp_info.subnet_mask_prefix));
-			PyDict_SetItemStringDecRef(output, "gateway_ipaddr", PyUnicode_FromString(hfi->tcp_info.gateway_ipaddr));
+			PyDict_SetItemStringDecRef(output, "gateway_ipaddr", py_unicode_or_null(hfi->tcp_info.gateway_ipaddr));
 			PyDict_SetItemStringDecRef(output, "route_metric", PyLong_FromLong(hfi->tcp_info.route_metric));
-			PyDict_SetItemStringDecRef(output, "primary_dns_ipaddr", PyUnicode_FromString(hfi->tcp_info.primary_dns_ipaddr));
-			PyDict_SetItemStringDecRef(output, "secondary_dns_ipaddr", PyUnicode_FromString(hfi->tcp_info.secondary_dns_ipaddr));
-			PyDict_SetItemStringDecRef(output, "dhcp_server_ipaddr", PyUnicode_FromString(hfi->tcp_info.dhcp_server_ipaddr));
+			PyDict_SetItemStringDecRef(output, "primary_dns_ipaddr", py_unicode_or_null(hfi->tcp_info.primary_dns_ipaddr));
+			PyDict_SetItemStringDecRef(output, "secondary_dns_ipaddr", py_unicode_or_null(hfi->tcp_info.secondary_dns_ipaddr));
+			PyDict_SetItemStringDecRef(output, "dhcp_server_ipaddr", py_unicode_or_null(hfi->tcp_info.dhcp_server_ipaddr));
 
 			if (hfi->tcp_info.host_name)
-				PyDict_SetItemStringDecRef(output, "host_name", PyUnicode_FromString(hfi->tcp_info.host_name));
+				PyDict_SetItemStringDecRef(output, "host_name", py_unicode_or_null(hfi->tcp_info.host_name));
 
 			PyDict_SetItemStringDecRef(output, "this_hfi_is_default_route", PyBool_FromLong(hfi->tcp_info.this_hfi_is_default_route));
 			PyDict_SetItemStringDecRef(output, "dhcp_override", PyBool_FromLong(hfi->tcp_info.dhcp_override));
@@ -1155,9 +1210,9 @@ struct nvme_ns {
 		if (disc->hfi)
 			PyDict_SetItemStringDecRef(output, "hfi_index", PyLong_FromLong(disc->hfi->index - 1));
 		if (disc->uri)
-			PyDict_SetItemStringDecRef(output, "uri", PyUnicode_FromString(disc->uri));
+			PyDict_SetItemStringDecRef(output, "uri", py_unicode_or_null(disc->uri));
 		if (disc->nqn)
-			PyDict_SetItemStringDecRef(output, "nqn", PyUnicode_FromString(disc->nqn));
+			PyDict_SetItemStringDecRef(output, "nqn", py_unicode_or_null(disc->nqn));
 
 		return output;
 	}
@@ -1190,7 +1245,7 @@ struct nvme_ns {
 			PyObject *host = PyDict_New();
 
 			if (nbft->host.nqn)
-				PyDict_SetItemStringDecRef(host, "nqn", PyUnicode_FromString(nbft->host.nqn));
+				PyDict_SetItemStringDecRef(host, "nqn", py_unicode_or_null(nbft->host.nqn));
 			if (nbft->host.id) {
 				char uuid_str[NVME_UUID_LEN_STRING];
 				nvme_uuid_to_string((unsigned char *)nbft->host.id, uuid_str);

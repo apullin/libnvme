@@ -38,3 +38,17 @@ gc.collect()  # Force garbage collection before controller/subsystem objects get
 ctrls = None
 subsystem= None
 ns = None
+gc.collect()
+
+# Verify refresh_topology() invalidates pre-existing child wrappers rather than UAF
+r2 = nvme.root()
+h2 = nvme.host(r2)
+s2 = nvme.subsystem(h2, nvme.NVME_DISC_SUBSYS_NAME)
+r2.refresh_topology()
+for stale in (h2, s2):
+    try:
+        _ = str(stale)
+        raise AssertionError("stale wrapper was not invalidated by refresh_topology()")
+    except TypeError:
+        pass
+
