@@ -169,7 +169,7 @@ int nvme_host_get_ids(nvme_root_t r,
 	if (!hid) {
 		hid = nvmf_hostid_generate();
 		if (!hid) {
-			errno = -ENOMEM;
+			errno = ENOMEM;
 			return -1;
 		}
 
@@ -181,7 +181,7 @@ int nvme_host_get_ids(nvme_root_t r,
 	if (!hnqn) {
 		hnqn = nvmf_hostnqn_generate_from_hostid(hid);
 		if (!hnqn) {
-			errno = -ENOMEM;
+			errno = ENOMEM;
 			return -1;
 		}
 	}
@@ -241,15 +241,16 @@ static void nvme_filter_ns(nvme_root_t r, nvme_ns_t n,
 	nvme_free_ns(n);
 }
 
-static void nvme_filter_ctrl(nvme_root_t r, nvme_ctrl_t c,
+static bool nvme_filter_ctrl(nvme_root_t r, nvme_ctrl_t c,
 			     nvme_scan_filter_t f, void *f_args)
 {
 	if (f(NULL, c, NULL, f_args))
-		return;
+		return true;
 
 	nvme_msg(r, LOG_DEBUG, "filter out controller %s\n",
 		 nvme_ctrl_get_name(c));
 	nvme_free_ctrl(c);
+	return false;
 }
 
 static void nvme_filter_tree(nvme_root_t r, nvme_scan_filter_t f, void *f_args)
@@ -257,7 +258,6 @@ static void nvme_filter_tree(nvme_root_t r, nvme_scan_filter_t f, void *f_args)
 	nvme_host_t h, _h;
 	nvme_subsystem_t s, _s;
 	nvme_ns_t n, _n;
-	nvme_path_t p, _p;
 	nvme_ctrl_t c, _c;
 
 	if (!f)
@@ -265,16 +265,15 @@ static void nvme_filter_tree(nvme_root_t r, nvme_scan_filter_t f, void *f_args)
 
 	nvme_for_each_host_safe(r, h, _h) {
 		nvme_for_each_subsystem_safe(h, s, _s) {
-			nvme_subsystem_for_each_ctrl_safe(s, c, _c)
-				nvme_filter_ctrl(r, c, f, f_args);
-
-			nvme_subsystem_for_each_ns_safe(s, n, _n) {
-				nvme_namespace_for_each_path_safe(n, p, _p) {
-					nvme_filter_ctrl(r, nvme_path_get_ctrl(p),
-							 f, f_args);
-				}
-				nvme_filter_ns(r, n, f, f_args);
+			nvme_subsystem_for_each_ctrl_safe(s, c, _c) {
+				if (!nvme_filter_ctrl(r, c, f, f_args))
+					continue;
+				nvme_ctrl_for_each_ns_safe(c, n, _n)
+					nvme_filter_ns(r, n, f, f_args);
 			}
+
+			nvme_subsystem_for_each_ns_safe(s, n, _n)
+				nvme_filter_ns(r, n, f, f_args);
 
 			nvme_filter_subsystem(r, s, f, f_args);
 		}
@@ -369,6 +368,7 @@ int nvme_read_config(nvme_root_t r, const char *config_file)
 		return err;
 	}
 
+	free(r->config_file);
 	r->config_file = strdup(config_file);
 	if (!r->config_file) {
 		errno = ENOMEM;
@@ -982,7 +982,7 @@ void nvme_free_path(struct nvme_path *p)
 
 static int nvme_ctrl_scan_path(nvme_root_t r, struct nvme_ctrl *c, char *name)
 {
-	struct nvme_path *p;
+	struct nvme_path *p, *_p, *__p;
 	_cleanup_free_ char *path = NULL, *grpid = NULL, *queue_depth = NULL;
 	int ret;
 
@@ -996,6 +996,11 @@ static int nvme_ctrl_scan_path(nvme_root_t r, struct nvme_ctrl *c, char *name)
 	if (ret < 0) {
 		errno = ENOMEM;
 		return -1;
+	}
+
+	nvme_ctrl_for_each_path_safe(c, _p, __p) {
+		if (!strcmp(_p->name, name))
+			nvme_free_path(_p);
 	}
 
 	p = calloc(1, sizeof(*p));
@@ -1875,7 +1880,8 @@ nvme_ctrl_t nvme_lookup_ctrl(nvme_subsystem_t s, const char *transport,
 	if (c) {
 		c->s = s;
 		list_add_tail(&s->ctrls, &c->entry);
-		s->h->r->modified = true;
+		if (r)
+			r->modified = true;
 	}
 	return c;
 }
@@ -1965,9 +1971,11 @@ static char *nvme_ctrl_lookup_phy_slot(nvme_root_t r, const char *address)
 
 	target_addr = strndup(address, 10);
 	while ((entry = readdir(slots_dir))) {
-		if (entry->d_type == DT_DIR &&
-		    strncmp(entry->d_name, ".", 1) != 0 &&
-		    strncmp(entry->d_name, "..", 2) != 0) {
+		if ((entry->d_type == DT_DIR ||
+		     entry->d_type == DT_LNK ||
+		     entry->d_type == DT_UNKNOWN) &&
+		    strcmp(entry->d_name, ".") != 0 &&
+		    strcmp(entry->d_name, "..") != 0) {
 			_cleanup_free_ char *path = NULL;
 			_cleanup_free_ char *addr = NULL;
 
@@ -2134,15 +2142,17 @@ int nvme_init_ctrl(nvme_host_t h, nvme_ctrl_t c, int instance)
 		return ret;
 	}
 
-	ret = nvme_reconfigure_ctrl(h->r, c, path, name);
-	if (ret < 0)
-		return ret;
-
+	/* Read c->address before nvme_reconfigure_ctrl() so phy_slot lookup sees it */
+	FREE_CTRL_ATTR(c->address);
 	c->address = nvme_get_attr(path, "address");
 	if (!c->address && strcmp(c->transport, "loop")) {
 		errno = ENVME_CONNECT_INVAL_TR;
 		return -1;
 	}
+
+	ret = nvme_reconfigure_ctrl(h->r, c, path, name);
+	if (ret < 0)
+		return ret;
 
 	subsys_name = nvme_ctrl_lookup_subsystem_name(h->r, name);
 	if (!subsys_name) {
@@ -2351,16 +2361,25 @@ void nvme_rescan_ctrl(struct nvme_ctrl *c)
 static int nvme_bytes_to_lba(nvme_ns_t n, off_t offset, size_t count,
 			    __u64 *lba, __u16 *nlb)
 {
+	size_t nr_blocks;
 	int bs;
 
 	bs = nvme_ns_get_lba_size(n);
-	if (!count || offset & (bs - 1) || count & (bs - 1)) {
+	if (bs <= 0 || (bs & (bs - 1)) || n->lba_shift < 0 ||
+	    offset < 0 || !count || (offset & (bs - 1)) || (count & (bs - 1))) {
 		errno = EINVAL;
 		return -1;
 	}
 
-	*lba = offset >> n->lba_shift;
-	*nlb = (count >> n->lba_shift) - 1;
+	/* 0-based 16-bit NLB encodes at most 65536 logical blocks per command */
+	nr_blocks = count >> n->lba_shift;
+	if (!nr_blocks || nr_blocks > (size_t)UINT16_MAX + 1) {
+		errno = EINVAL;
+		return -1;
+	}
+
+	*lba = (__u64)offset >> n->lba_shift;
+	*nlb = (__u16)(nr_blocks - 1);
 	return 0;
 }
 
@@ -2676,20 +2695,20 @@ static int nvme_strtou64(const char *str, void *res)
 static int nvme_strtou32(const char *str, void *res)
 {
 	char *endptr;
-	__u32 v;
+	unsigned long long v;
 
 	errno = 0;
-	v = strtol(str, &endptr, 0);
+	v = strtoull(str, &endptr, 0);
 
 	if (errno != 0)
 		return -errno;
 
-	if (endptr == str) {
-		/* no digits found */
+	if (endptr == str || v > UINT32_MAX) {
+		/* no digits found or out of 32-bit range */
 		return -EINVAL;
 	}
 
-	*(__u32 *)res = v;
+	*(__u32 *)res = (__u32)v;
 	return 0;
 }
 
@@ -2812,12 +2831,18 @@ static int nvme_ns_init(const char *path, struct nvme_ns *ns)
 	if (ret)
 		return ret;
 
+	if (!ns->lba_size || (ns->lba_size & (ns->lba_size - 1)))
+		return -EINVAL;
+
 	ns->lba_shift = GETSHIFT(ns->lba_size);
 	/*
 	 * size is in 512 bytes units and lba_count is in lba_size which are not
 	 * necessarily the same.
 	 */
-	ns->lba_count = size >> (ns->lba_shift -  SECTOR_SHIFT);
+	if (ns->lba_shift >= SECTOR_SHIFT)
+		ns->lba_count = size >> (ns->lba_shift - SECTOR_SHIFT);
+	else
+		ns->lba_count = size << (SECTOR_SHIFT - ns->lba_shift);
 
 	if (asprintf(&attr, "%s/csi", path) < 0)
 		return -errno;
@@ -2838,7 +2863,7 @@ static int nvme_ns_init(const char *path, struct nvme_ns *ns)
 		_cleanup_free_ struct nvme_id_ns *id = NULL;
 		uint8_t flbas;
 
-		id = __nvme_alloc(sizeof(*ns));
+		id = __nvme_alloc(sizeof(*id));
 		if (!id)
 			return -ENOMEM;
 
@@ -2924,8 +2949,10 @@ static nvme_ns_t nvme_ns_open(const char *sys_path, const char *name)
 	return n;
 
 free_ns:
+	nvme_ns_release_fd(n);
 	free(n->generic_name);
 	free(n->name);
+	free(head->sysfs_dir);
 free_ns_head:
 	free(head);
 	free(n);
@@ -2999,6 +3026,7 @@ static void nvme_ns_head_scan_path(nvme_subsystem_t s, nvme_ns_t n, char *name)
 	nvme_subsystem_for_each_ctrl(s, c) {
 		nvme_ctrl_for_each_path(c, p) {
 			if (!strcmp(nvme_path_get_name(p), name)) {
+				list_del_init(&p->nentry);
 				list_add_tail(&n->head->paths, &p->nentry);
 				p->n = n;
 				return;
@@ -3012,7 +3040,7 @@ static void nvme_subsystem_set_ns_path(nvme_subsystem_t s, nvme_ns_t n)
 	struct nvme_ns_head *head = n->head;
 
 	if (nvme_ns_head_get_sysfs_dir(head)) {
-		struct dirents paths = {};
+		_cleanup_dirents_ struct dirents paths = {};
 		int i;
 
 		/*
@@ -3047,6 +3075,7 @@ static void nvme_subsystem_set_ns_path(nvme_subsystem_t s, nvme_ns_t n)
 				if (ret != 3)
 					continue;
 				if (ns_ctrl == p_subsys && ns_nsid == p_nsid) {
+					list_del_init(&p->nentry);
 					list_add_tail(&head->paths, &p->nentry);
 					p->n = n;
 				}
