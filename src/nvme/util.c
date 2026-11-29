@@ -1177,8 +1177,17 @@ bool nvme_iface_primary_addr_matches(const struct ifaddrs *iface_list, const cha
 
 void *__nvme_alloc(size_t len)
 {
+	static size_t page_sz_cache;
+	size_t page_sz = __atomic_load_n(&page_sz_cache, __ATOMIC_RELAXED);
 	size_t _len;
 	void *p;
+
+	if (__builtin_expect(!page_sz, 0)) {
+		long ps = sysconf(_SC_PAGESIZE);
+
+		page_sz = ps > 0 ? (size_t)ps : 0x1000;
+		__atomic_store_n(&page_sz_cache, page_sz, __ATOMIC_RELAXED);
+	}
 
 	if (!len)
 		len = 1;
@@ -1189,7 +1198,7 @@ void *__nvme_alloc(size_t len)
 		return NULL;
 	}
 
-	if (posix_memalign((void *)&p, getpagesize(), _len))
+	if (posix_memalign(&p, page_sz, _len))
 		return NULL;
 
 	memset(p, 0, _len);
@@ -1198,8 +1207,7 @@ void *__nvme_alloc(size_t len)
 
 void *__nvme_realloc(void *p, size_t len)
 {
-	size_t old_len = malloc_usable_size(p);
-
+	size_t old_len = p ? malloc_usable_size(p) : 0;
 	void *result = __nvme_alloc(len);
 
 	if (p && result) {
