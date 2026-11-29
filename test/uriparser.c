@@ -169,6 +169,11 @@ static void test_uriparser(void)
 		} else
 			assert(d->proto == parsed_data->protocol);
 		assert(strcmp(d->host, parsed_data->host) == 0);
+		if (d->user) {
+			assert(parsed_data->userinfo != NULL);
+			assert(strcmp(d->user, parsed_data->userinfo) == 0);
+		} else
+			assert(d->user == parsed_data->userinfo);
 		assert(d->port == parsed_data->port);
 
 		if (!parsed_data->path_segments)
