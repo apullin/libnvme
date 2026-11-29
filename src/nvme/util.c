@@ -12,6 +12,7 @@
 #include <stdbool.h>
 #include <string.h>
 #include <errno.h>
+#include <limits.h>
 #include <malloc.h>
 
 #include <sys/stat.h>
@@ -792,7 +793,10 @@ static size_t read_file(const char * fname, char *buffer, size_t *bufsz)
 	if (!file)
 		return 0;
 
-	p = fgets(buffer, *bufsz, file);
+	if (*bufsz <= 1)
+		return 0;
+
+	p = fgets(buffer, MIN(*bufsz, (size_t)INT_MAX), file);
 
 	if (!p)
 		return 0;
@@ -808,6 +812,9 @@ static size_t copy_value(char *buf, size_t buflen, const char *value)
 {
 	size_t val_len;
 
+	if (!buflen)
+		return 0;
+
 	memset(buf, 0, buflen);
 
 	/* Remove leading " */
@@ -815,19 +822,25 @@ static size_t copy_value(char *buf, size_t buflen, const char *value)
 		value++;
 
 	 /* Remove trailing " */
-	val_len = strcspn(value, "\"");
+	/* Clamp before copying so the returned count matches bytes written to buf */
+	val_len = MIN(strcspn(value, "\""), buflen - 1);
 
-	memcpy(buf, value, MIN(val_len, buflen-1));
+	memcpy(buf, value, val_len);
 
 	return val_len;
 }
 
 size_t get_entity_name(char *buffer, size_t bufsz)
 {
-	size_t len = !gethostname(buffer, bufsz) ? strlen(buffer) : 0;
+	size_t len;
+
+	if (!bufsz)
+		return 0;
+
+	len = !gethostname(buffer, bufsz) ? strnlen(buffer, bufsz) : 0;
 
 	/* Fill the rest of buffer with zeros */
-	memset(&buffer[len], '\0', bufsz-len);
+	memset(&buffer[len], '\0', bufsz - len);
 
 	return len;
 }
@@ -1117,12 +1130,13 @@ bool nvme_iface_primary_addr_matches(const struct ifaddrs *iface_list, const cha
 	struct addrinfo *info = NULL, hint = { .ai_flags = AI_NUMERICHOST, .ai_family = AF_UNSPEC };
 	bool match_found = false;
 
-	if (!iface_list || !addr || getaddrinfo(addr, 0, &hint, &info) || !info)
+	if (!iface_list || !iface || !addr ||
+	    getaddrinfo(addr, 0, &hint, &info) || !info)
 		return false;
 
 	/* Walk through the linked list */
 	for (iface_it = iface_list; iface_it != NULL; iface_it = iface_it->ifa_next) {
-		if (strcmp(iface, iface_it->ifa_name))
+		if (!iface_it->ifa_name || strcmp(iface, iface_it->ifa_name))
 			continue; /* Not the interface we're looking for*/
 
 		/* The interface list is ordered in a way that the primary
@@ -1163,8 +1177,17 @@ bool nvme_iface_primary_addr_matches(const struct ifaddrs *iface_list, const cha
 
 void *__nvme_alloc(size_t len)
 {
-	size_t _len = round_up(len, 0x1000);
+	size_t _len;
 	void *p;
+
+	if (!len)
+		len = 1;
+	_len = round_up(len, 0x1000);
+	/* Reject sizes whose page-rounding wraps size_t */
+	if (_len < len) {
+		errno = ENOMEM;
+		return NULL;
+	}
 
 	if (posix_memalign((void *)&p, getpagesize(), _len))
 		return NULL;
