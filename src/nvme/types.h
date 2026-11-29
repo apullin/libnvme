@@ -10350,10 +10350,16 @@ struct nvme_lm_nvme_controller_state_data_header {
  */
 struct nvme_lm_nvme_controller_state_data {
 	struct nvme_lm_nvme_controller_state_data_header hdr;
+#ifndef __cplusplus
 	union {
 		struct nvme_lm_io_submission_queue_data sqs[0];
 		struct nvme_lm_io_completion_queue_data cqs[0];
 	};
+#else
+	/* Avoid C++ non-zero size on anonymous union of [0] arrays */
+	struct nvme_lm_io_submission_queue_data sqs[0];
+	struct nvme_lm_io_completion_queue_data cqs[0];
+#endif
 };
 
 /**
