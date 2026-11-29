@@ -1397,7 +1397,8 @@ static int derive_nvme_keys(const char *hostnqn, const char *subsysnqn,
 	unsigned char cipher;
 	int ret = -1;
 
-	if (!hostnqn || !subsysnqn || !identity || !psk) {
+	if (!hostnqn || !subsysnqn || !identity || !configured || !psk ||
+	    key_len <= 0) {
 		errno = EINVAL;
 		return -1;
 	}
@@ -1452,7 +1453,8 @@ static ssize_t nvme_identity_len(int hmac, int version, const char *hostnqn,
 {
 	ssize_t len;
 
-	if (!hostnqn || !subsysnqn) {
+	if (!hostnqn || !subsysnqn || version < 0 || version > 1 ||
+	    hmac < 0 || hmac > NVME_HMAC_ALG_SHA2_384) {
 		errno = EINVAL;
 		return -1;
 	}
@@ -1462,9 +1464,6 @@ static ssize_t nvme_identity_len(int hmac, int version, const char *hostnqn,
 		len += 66;
 		if (hmac == NVME_HMAC_ALG_SHA2_384)
 			len += 32;
-	} else if (version > 1) {
-		errno = EINVAL;
-		return -1;
 	}
 	return len;
 }
@@ -1477,6 +1476,11 @@ char *nvme_generate_tls_key_identity(const char *hostnqn, const char *subsysnqn,
 	char *identity;
 	ssize_t identity_len;
 	int ret = -1;
+
+	if (!configured_key || key_len <= 0) {
+		errno = EINVAL;
+		return NULL;
+	}
 
 	identity_len = nvme_identity_len(hmac, version, hostnqn, subsysnqn);
 	if (identity_len < 0) {
@@ -1515,6 +1519,11 @@ char *nvme_generate_tls_key_identity_compat(const char *hostnqn, const char *sub
 	char *identity;
 	ssize_t identity_len;
 	int ret = -1;
+
+	if (!configured_key || key_len <= 0) {
+		errno = EINVAL;
+		return NULL;
+	}
 
 	identity_len = nvme_identity_len(hmac, version, hostnqn, subsysnqn);
 	if (identity_len < 0) {
@@ -1616,7 +1625,7 @@ unsigned char *nvme_read_key(long keyring_id, long key_id, int *len)
 	ret = keyctl_read_alloc(key_id, &buffer);
 	if (ret < 0)
 		buffer = NULL;
-	else
+	else if (len)
 		*len = ret;
 
 	return buffer;
@@ -1712,6 +1721,11 @@ static long __nvme_insert_tls_key(key_serial_t keyring_id, const char *key_type,
 	ssize_t identity_len;
 	key_serial_t key;
 	int ret;
+
+	if (!configured_key || key_len <= 0) {
+		errno = EINVAL;
+		return 0;
+	}
 
 	identity_len = nvme_identity_len(hmac, version, hostnqn, subsysnqn);
 	if (identity_len < 0)
@@ -2025,6 +2039,9 @@ char *nvme_export_tls_key_versioned(unsigned char version, unsigned char hmac,
 	unsigned long crc = crc32(0L, NULL, 0);
 	unsigned char raw_secret[52];
 	char *encoded_key;
+
+	if (!key_data)
+		goto err_inval;
 
 	switch (hmac) {
 	case NVME_HMAC_ALG_NONE:

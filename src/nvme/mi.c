@@ -879,9 +879,10 @@ int nvme_mi_admin_admin_passthru(nvme_mi_ctrl_t ctrl, __u8 opcode, __u8 flags,
 		return -1;
 	}
 
-	if (data_len > 4096) {
+	if (data_len > 4096 || (data_len & 0x3) ||
+	    (data_len != 0 && (!data || direction == NVME_DATA_TFR_NO_DATA_TFR))) {
 		nvme_msg(ctrl->ep->root, LOG_ERR,
-			"nvme_mi_admin_admin_passthru doesn't support data_len over 4096 bytes.\n");
+			"%s invalid data/data_len.\n", __func__);
 		errno = EINVAL;
 		return -1;
 	}
