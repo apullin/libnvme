@@ -2128,7 +2128,9 @@ int nvme_dsm(struct nvme_dsm_args *args)
 		.timeout_ms	= args->timeout,
 	};
 
-	if (args->args_size < sizeof(*args)) {
+	/* Spec encodes 1..256 DSM ranges as 0-based 8-bit NR */
+	if (args->args_size < sizeof(*args) ||
+	    !args->nr_ranges || args->nr_ranges > 256) {
 		errno = EINVAL;
 		return -1;
 	}
@@ -2140,13 +2142,16 @@ int nvme_copy(struct nvme_copy_args *args)
 	const size_t size_v1 = sizeof_args(struct nvme_copy_args, format, __u64);
 	const size_t size_v2 = sizeof_args(struct nvme_copy_args, ilbrt_u64, __u64);
 	__u32 cdw3, cdw12, cdw14, data_len;
+	__u8 fmt;
 
-	if (args->args_size < size_v1 || args->args_size > size_v2) {
+	if (args->args_size < size_v1 || args->args_size > size_v2 ||
+	    !args->nr || args->nr > 256) {
 		errno = EINVAL;
 		return -1;
 	}
 
-	cdw12 = ((args->nr - 1) & 0xff) | ((args->format & 0xf) <<  8) |
+	fmt = args->format & 0xf;
+	cdw12 = ((args->nr - 1) & 0xff) | ((__u32)fmt << 8) |
 		((args->prinfor & 0xf) << 12) | ((args->dtype & 0xf) << 20) |
 		((__u32)(args->prinfow & 0xf) << 26) |
 		((__u32)(args->fua & 0x1) << 30) |
@@ -2160,11 +2165,11 @@ int nvme_copy(struct nvme_copy_args *args)
 		cdw14 = args->ilbrt_u64 & 0xffffffff;
 	}
 
-	if (args->format == 1)
+	if (fmt == 1)
 		data_len = args->nr * sizeof(struct nvme_copy_range_f1);
-	else if (args->format == 2)
+	else if (fmt == 2)
 		data_len = args->nr * sizeof(struct nvme_copy_range_f2);
-	else if (args->format == 3)
+	else if (fmt == 3)
 		data_len = args->nr * sizeof(struct nvme_copy_range_f3);
 	else
 		data_len = args->nr * sizeof(struct nvme_copy_range);
@@ -2463,6 +2468,10 @@ int nvme_lm_cdq(struct nvme_lm_cdq_args *args)
 		sz = args->sz;
 
 	if (args->sel == NVME_LM_SEL_CREATE_CDQ) {
+		if (sz > (UINT32_MAX >> 2)) {
+			errno = EINVAL;
+			return -1;
+		}
 		cdw11 = NVME_SET(NVME_SET(args->cntlid, LM_CREATE_CDQ_CNTLID), LM_CQS) |
 			NVME_LM_CREATE_CDQ_PC;
 		data_len = sz << 2;
@@ -2515,6 +2524,11 @@ int nvme_lm_migration_send(struct nvme_lm_migration_send_args *args)
 		      NVME_SET(args->mos, LM_MIGRATION_SEND_MOS);
 	__u32 cdw11 = 0;
 
+	if (args->args_size < sizeof(*args) || args->numd > (UINT32_MAX >> 2)) {
+		errno = EINVAL;
+		return -1;
+	}
+
 	if (args->sel == NVME_LM_SEL_SUSPEND) {
 		cdw11 = NVME_SET(args->stype, LM_STYPE) |
 			NVME_SET(args->cntlid, LM_SUSPEND_CNTLID);
@@ -2523,6 +2537,8 @@ int nvme_lm_migration_send(struct nvme_lm_migration_send_args *args)
 	} else if (args->sel == NVME_LM_SEL_RESUME) {
 		cdw11 = NVME_SET(args->cntlid, LM_RESUME_CNTLID);
 	} else if (args->sel == NVME_LM_SEL_SET_CONTROLLER_STATE) {
+		cdw10 |= NVME_SET(NVME_SET(args->seqind, LM_SEQIND),
+				  LM_MIGRATION_SEND_MOS);
 		cdw11 = NVME_SET(args->csuuidi, LM_SET_CONTROLLER_STATE_CSUUIDI) |
 			NVME_SET(args->csvi, LM_SET_CONTROLLER_STATE_CSVI) |
 			NVME_SET(args->cntlid, LM_SET_CONTROLLER_STATE_CNTLID);
@@ -2541,11 +2557,6 @@ int nvme_lm_migration_send(struct nvme_lm_migration_send_args *args)
 		.timeout_ms = args->timeout,
 	};
 
-	if (args->args_size < sizeof(*args)) {
-		errno = EINVAL;
-		return -1;
-	}
-
 	return nvme_submit_admin_passthru(args->fd, &cmd, args->result);
 }
 
@@ -2555,7 +2566,16 @@ int nvme_lm_migration_recv(struct nvme_lm_migration_recv_args *args)
 		      NVME_SET(args->mos, LM_MIGRATION_RECV_MOS);
 	__u32 cdw11 = 0, data_len = 0;
 
+	if (args->args_size < sizeof(*args)) {
+		errno = EINVAL;
+		return -1;
+	}
+
 	if (args->sel == NVME_LM_SEL_GET_CONTROLLER_STATE) {
+		if (args->numd >= (UINT32_MAX >> 2)) {
+			errno = EINVAL;
+			return -1;
+		}
 		cdw11 = NVME_SET(args->csuidxp, LM_GET_CONTROLLER_STATE_CSUIDXP) |
 			NVME_SET(args->csuuidi, LM_GET_CONTROLLER_STATE_CSUUIDI) |
 			NVME_SET(args->cntlid, LM_GET_CONTROLLER_STATE_CNTLID);
@@ -2574,11 +2594,6 @@ int nvme_lm_migration_recv(struct nvme_lm_migration_recv_args *args)
 		.data_len = data_len,
 		.timeout_ms = args->timeout,
 	};
-
-	if (args->args_size < sizeof(*args)) {
-		errno = EINVAL;
-		return -1;
-	}
 
 	return nvme_submit_admin_passthru(args->fd, &cmd, args->result);
 }

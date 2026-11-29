@@ -10205,7 +10205,7 @@ enum nvme_lm_migration_send_fields {
 	NVME_LM_MIGRATION_SEND_UIDX_MASK		= 0x7f,
 
 	/* Migration Send - Suspend */
-	NVME_LM_DUDMQ					= 1 << 31,
+	NVME_LM_DUDMQ					= 1U << 31,
 	NVME_LM_STYPE_SHIFT				= 16,
 	NVME_LM_STYPE_MASK				= 0xff,
 	NVME_LM_STYPE_SUSPEND_NOTIFICATION		= 0,
