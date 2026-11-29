@@ -1015,7 +1015,7 @@ int nvme_set_features_write_protect(int fd, enum nvme_feat_nswpcfg_state state,
 				    bool save, __u32 *result)
 {
 	return __nvme_set_features(fd, NVME_FEAT_FID_WRITE_PROTECT, state,
-				   false, result);
+				   save, result);
 }
 
 int nvme_set_features_write_protect2(int fd, __u32 nsid,
@@ -1023,7 +1023,7 @@ int nvme_set_features_write_protect2(int fd, __u32 nsid,
 				     bool save, __u32 *result)
 {
 	return nvme_set_features_simple(
-		fd, NVME_FEAT_FID_WRITE_PROTECT, nsid, state, false, result);
+		fd, NVME_FEAT_FID_WRITE_PROTECT, nsid, state, save, result);
 }
 
 int nvme_set_features_iocs_profile(int fd, __u16 iocsi, bool save)
