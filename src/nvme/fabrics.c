@@ -1408,10 +1408,14 @@ struct nvmf_discovery_log *nvmf_get_discovery_wargs(struct nvme_get_discovery_ar
 
 static int uuid_from_device_tree(char *system_uuid)
 {
+	const char *filename = nvme_uuid_ibm_filename();
 	_cleanup_fd_ int f = -1;
 	ssize_t len;
 
-	f = open(nvme_uuid_ibm_filename(), O_RDONLY);
+	if (!filename)
+		return -ENXIO;
+
+	f = open(filename, O_RDONLY);
 	if (f < 0)
 		return -ENXIO;
 
@@ -1457,6 +1461,8 @@ static int uuid_from_dmi_entries(char *system_uuid)
 	char buf[512] = {0};
 
 	system_uuid[0] = '\0';
+	if (!entries_dir)
+		return -ENXIO;
 	d = opendir(entries_dir);
 	if (!d)
 		return -ENXIO;
