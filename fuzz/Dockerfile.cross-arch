@@ -1,0 +1,52 @@
+# SPDX-License-Identifier: LGPL-2.1-or-later
+# Cross-architecture (s390x Big-Endian + armhf 32-bit) test & corpus-replay
+# container. Works on both x86_64 and aarch64 Docker hosts!
+FROM ubuntu:24.04
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential \
+    gcc-s390x-linux-gnu \
+    g++-s390x-linux-gnu \
+    libc6-dev-s390x-cross \
+    gcc-arm-linux-gnueabihf \
+    g++-arm-linux-gnueabihf \
+    libc6-dev-armhf-cross \
+    libubsan1-s390x-cross \
+    libubsan1-armhf-cross \
+    qemu-user \
+    qemu-user-static \
+    meson \
+    ninja-build \
+    pkg-config \
+    git \
+    python3 \
+    diffutils \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /workspace
+COPY . /workspace
+
+# Build UBSan-instrumented cross targets (s390x big-endian & armhf 32-bit)
+RUN meson setup /tmp/build-s390x . \
+        --cross-file=.github/cross/ubuntu-cross-s390x.txt \
+        --werror \
+        -Dc_args="-fsanitize=undefined -fno-sanitize-recover=undefined" \
+        -Dc_link_args="-fsanitize=undefined -fno-sanitize-recover=undefined" \
+        -Djson-c=disabled -Dopenssl=disabled -Dkeyutils=disabled \
+        -Dlibdbus=disabled -Dliburing=disabled -Dpython=disabled \
+        -Ddefault_library=both && \
+    meson compile -C /tmp/build-s390x
+
+RUN meson setup /tmp/build-armhf . \
+        --cross-file=.github/cross/ubuntu-cross-armhf.txt \
+        --werror \
+        -Dc_args="-fsanitize=undefined -fno-sanitize-recover=undefined" \
+        -Dc_link_args="-fsanitize=undefined -fno-sanitize-recover=undefined" \
+        -Djson-c=disabled -Dopenssl=disabled -Dkeyutils=disabled \
+        -Dlibdbus=disabled -Dliburing=disabled -Dpython=disabled \
+        -Ddefault_library=both && \
+    meson compile -C /tmp/build-armhf
+
+CMD ["/bin/bash"]
