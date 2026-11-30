@@ -40,6 +40,7 @@ TARGETS=(
     fuzz_ioctl_all_cmds
     fuzz_l2_uring_dmi_keys
     fuzz_l2_cov_gap
+    fuzz_l2_whitefox
     fuzz_uri_tls_json
     fuzz_tree_sysfs
 )
@@ -53,6 +54,9 @@ for t in "${TARGETS[@]}"; do
         libs="${COV_BUILD}/src/libnvme.a ${COV_BUILD}/ccan/libccan.a ${DEPS}"
     elif [ "${t}" = "fuzz_mi_mctp" ] || [ "${t}" = "fuzz_l2_dbus_mctp" ]; then
         libs="${COV_BUILD}/src/libnvme-mi.a ${COV_BUILD}/ccan/libccan.a ${DEPS}"
+    elif [ "${t}" = "fuzz_l2_whitefox" ]; then
+        extra="-Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc,--wrap=strdup,--wrap=strndup,--wrap=asprintf"
+        libs="${COV_BUILD}/libnvme-mi-nolog.a ${COV_BUILD}/src/libnvme.a ${COV_BUILD}/ccan/libccan.a ${DEPS}"
     else
         libs="${COV_BUILD}/libnvme-mi-nolog.a ${COV_BUILD}/src/libnvme.a ${COV_BUILD}/ccan/libccan.a ${DEPS}"
     fi

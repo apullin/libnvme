@@ -38,6 +38,7 @@ TARGETS=(
     fuzz_ioctl_all_cmds
     fuzz_l2_uring_dmi_keys
     fuzz_l2_cov_gap
+    fuzz_l2_whitefox
     fuzz_uri_tls_json
     fuzz_tree_sysfs
 )

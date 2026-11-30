@@ -96,10 +96,19 @@ for target in fuzz_diff_ioctl_mi fuzz_l2_cov_gap; do
         -o "${OUTDIR}/${target}"
 done
 
+echo "[+] Building fuzz_l2_whitefox..."
+"${CC:-clang}" -std=gnu99 -D_GNU_SOURCE -Wno-deprecated-declarations \
+    -fsanitize=fuzzer,address,undefined -fno-omit-frame-pointer -g -O1 \
+    -Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc,--wrap=strdup,--wrap=strndup,--wrap=asprintf \
+    "${COMMON_INCLUDES[@]}" \
+    "${ROOT}/fuzz/fuzz_l2_whitefox.c" \
+    "${LIBS_BOTH[@]}" \
+    -o "${OUTDIR}/fuzz_l2_whitefox"
+
 # Seed corpora from existing test data
 mkdir -p "${OUTDIR}/corpus_nbft" "${OUTDIR}/corpus_uri_tls_json"
 cp -f "${ROOT}"/test/nbft/tables/* "${OUTDIR}/corpus_nbft/" 2>/dev/null || true
 cp -f "${ROOT}"/test/config/data/*.json "${OUTDIR}/corpus_uri_tls_json/" 2>/dev/null || true
 
-echo "[+] Built all 11 fuzzers in ${OUTDIR}:"
+echo "[+] Built all 12 fuzzers in ${OUTDIR}:"
 ls -lh "${OUTDIR}"
