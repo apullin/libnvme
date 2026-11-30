@@ -179,6 +179,11 @@ struct nvme_log {
 	bool timestamp;
 };
 
+struct nvme_pci_slot {
+	char addr[11];
+	char *name;
+};
+
 struct nvme_root {
 	char *config_file;
 	char *application;
@@ -189,6 +194,9 @@ struct nvme_root {
 	bool mi_probe_enabled;
 	bool create_only;
 	struct nvme_fabric_options *options;
+	struct nvme_pci_slot *pci_slots;
+	size_t nr_pci_slots;
+	bool pci_slots_loaded;
 };
 
 int nvme_set_attr(const char *dir, const char *attr, const char *value);

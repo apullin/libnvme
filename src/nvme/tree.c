@@ -50,6 +50,7 @@ static void __nvme_free_subsystem(struct nvme_subsystem *s);
  * @iface_list:		Interface list (tcp only)
  * @addreq:		Address comparison function (for traddr, host-traddr)
  * @well_known_nqn:	Set to "true" when @subsysnqn is the well-known NQN
+ * @iface_loaded:	Set to "true" once @iface_list has been queried
  */
 struct candidate_args {
 	const char *transport;
@@ -61,6 +62,7 @@ struct candidate_args {
 	struct ifaddrs *iface_list;
 	bool (*addreq)(const char *, const char *);
 	bool well_known_nqn;
+	bool iface_loaded;
 };
 typedef bool (*ctrl_match_t)(struct nvme_ctrl *c, struct candidate_args *candidate);
 
@@ -505,10 +507,23 @@ nvme_subsystem_t nvme_next_subsystem(nvme_host_t h, nvme_subsystem_t s)
 	return s ? list_next(&h->subsystems, s, entry) : NULL;
 }
 
+static void nvme_free_pci_slots(nvme_root_t r)
+{
+	size_t i;
+
+	for (i = 0; i < r->nr_pci_slots; i++)
+		free(r->pci_slots[i].name);
+	free(r->pci_slots);
+	r->pci_slots = NULL;
+	r->nr_pci_slots = 0;
+	r->pci_slots_loaded = false;
+}
+
 void nvme_refresh_topology(nvme_root_t r)
 {
 	struct nvme_host *h, *_h;
 
+	nvme_free_pci_slots(r);
 	nvme_for_each_host_safe(r, h, _h)
 		__nvme_free_host(h);
 	nvme_scan_topology(r, NULL, NULL);
@@ -521,6 +536,7 @@ void nvme_free_tree(nvme_root_t r)
 	if (!r)
 		return;
 
+	nvme_free_pci_slots(r);
 	free(r->options);
 	nvme_for_each_host_safe(r, h, _h)
 		__nvme_free_host(h);
@@ -1522,6 +1538,17 @@ err_oom:
 	return NULL;
 }
 
+/* Lazily query getifaddrs() only on TCP fallback paths that read iface_list */
+static struct ifaddrs *_candidate_get_ifaces(struct candidate_args *candidate)
+{
+	if (!candidate->iface_loaded) {
+		if (getifaddrs(&candidate->iface_list) == -1)
+			candidate->iface_list = NULL;
+		candidate->iface_loaded = true;
+	}
+	return candidate->iface_list;
+}
+
 /**
  * _tcp_ctrl_match_host_traddr_no_src_addr() - Match host_traddr w/o src_addr
  * @c:	An existing controller instance
@@ -1547,9 +1574,10 @@ static bool _tcp_ctrl_match_host_traddr_no_src_addr(struct nvme_ctrl *c, struct 
 	 * interface and compare that to the candidate->host_traddr.
 	 */
 	if (c->cfg.host_iface)
-		return nvme_iface_primary_addr_matches(candidate->iface_list,
-						       c->cfg.host_iface,
-						       candidate->host_traddr);
+		return nvme_iface_primary_addr_matches(
+			_candidate_get_ifaces(candidate),
+			c->cfg.host_iface,
+			candidate->host_traddr);
 
 	/* If both c->cfg.host_traddr and c->cfg.host_iface are
 	 * NULL, we don't have enough information to make a
@@ -1587,7 +1615,8 @@ static bool _tcp_ctrl_match_host_iface_no_src_addr(struct nvme_ctrl *c, struct c
 	if (c->cfg.host_traddr) {
 		const char *c_host_iface;
 
-		c_host_iface = nvme_iface_matching_addr(candidate->iface_list, c->cfg.host_traddr);
+		c_host_iface = nvme_iface_matching_addr(
+			_candidate_get_ifaces(candidate), c->cfg.host_traddr);
 		return streq0(candidate->host_iface, c_host_iface);
 	}
 
@@ -1692,7 +1721,8 @@ static bool _tcp_opt_params_match(struct nvme_ctrl *c, struct candidate_args *ca
 	/* Check host_iface only if candidate is interested */
 	if (candidate->host_iface &&
 	    !streq0(candidate->host_iface,
-		    nvme_iface_matching_addr(candidate->iface_list, src_addr)))
+		    nvme_iface_matching_addr(_candidate_get_ifaces(candidate),
+					     src_addr)))
 		return false;
 
 	return true;
@@ -1829,12 +1859,6 @@ static ctrl_match_t _candidate_init(struct candidate_args *candidate,
 	}
 
 	if (streq0(transport, "tcp")) {
-		/* For TCP we may need to access the interface map.
-		 * Let's retrieve and cache the map.
-		 */
-		if (getifaddrs(&candidate->iface_list) == -1)
-			candidate->iface_list = NULL;
-
 		candidate->addreq = nvme_ipaddrs_eq;
 		return _tcp_match_ctrl;
 	}
@@ -1870,11 +1894,14 @@ nvme_ctrl_t __nvme_lookup_ctrl(nvme_subsystem_t s, const char *transport,
 	struct nvme_ctrl *c, *matching_c = NULL;
 	ctrl_match_t ctrl_match;
 
+	c = p ? nvme_subsystem_next_ctrl(s, p) : nvme_subsystem_first_ctrl(s);
+	if (!c)
+		return NULL;
+
 	/* Init candidate and get the matching function to use */
 	ctrl_match = _candidate_init(&candidate, transport, traddr, trsvcid,
 				     subsysnqn, host_traddr, host_iface);
 
-	c = p ? nvme_subsystem_next_ctrl(s, p) : nvme_subsystem_first_ctrl(s);
 	for (; c != NULL; c = nvme_subsystem_next_ctrl(s, c)) {
 		if (ctrl_match(c, &candidate)) {
 			matching_c = c;
@@ -1981,6 +2008,27 @@ static char *nvme_ctrl_lookup_subsystem_name(nvme_root_t r,
 	_cleanup_dirents_ struct dirents subsys = {};
 	int i;
 
+	/* Fast path: controllers usually map 1:1 to nvme-subsys<N>/nvme<N> */
+	if (subsys_dir) {
+		int idx;
+		char end;
+
+		if (sscanf(ctrl_name, "nvme%d%c", &idx, &end) == 1 && idx >= 0) {
+			char probe[PATH_MAX], sname[64];
+			int n;
+
+			n = snprintf(probe, sizeof(probe),
+				     "%s/nvme-subsys%d/%s",
+				     subsys_dir, idx, ctrl_name);
+			if (n > 0 && (size_t)n < sizeof(probe) &&
+			    access(probe, F_OK) == 0) {
+				snprintf(sname, sizeof(sname),
+					 "nvme-subsys%d", idx);
+				return strdup(sname);
+			}
+		}
+	}
+
 	subsys.num = nvme_scan_subsystems(&subsys.ents);
 	if (subsys.num < 0)
 		return NULL;
@@ -2002,21 +2050,108 @@ static char *nvme_ctrl_lookup_subsystem_name(nvme_root_t r,
 	return NULL;
 }
 
+static bool is_pci_bdf_prefix(const char *s)
+{
+	int i;
+
+	for (i = 0; i < 10; i++) {
+		char c = s[i];
+
+		if (!c)
+			return false;
+		if (i == 4 || i == 7) {
+			if (c != ':')
+				return false;
+		} else if (!((c >= '0' && c <= '9') ||
+			     (c >= 'a' && c <= 'f') ||
+			     (c >= 'A' && c <= 'F'))) {
+			return false;
+		}
+	}
+	return true;
+}
+
+static void nvme_load_pci_slots(nvme_root_t r, const char *slots_sysfs_dir)
+{
+	_cleanup_dir_ DIR *slots_dir = NULL;
+	struct dirent *entry;
+	size_t cap = 0;
+
+	r->pci_slots_loaded = true;
+	slots_dir = opendir(slots_sysfs_dir);
+	if (!slots_dir) {
+		nvme_msg(r, LOG_WARNING, "failed to open slots dir %s\n",
+			 slots_sysfs_dir);
+		return;
+	}
+
+	while ((entry = readdir(slots_dir))) {
+		char path[PATH_MAX];
+		_cleanup_free_ char *addr = NULL;
+		int n;
+
+		if ((entry->d_type != DT_DIR &&
+		     entry->d_type != DT_LNK &&
+		     entry->d_type != DT_UNKNOWN) ||
+		    entry->d_name[0] == '.')
+			continue;
+
+		n = snprintf(path, sizeof(path), "%s/%s",
+			     slots_sysfs_dir, entry->d_name);
+		if (n < 0 || (size_t)n >= sizeof(path))
+			continue;
+
+		addr = nvme_get_attr(path, "address");
+		if (!addr || strlen(addr) < 10)
+			continue;
+
+		if (r->nr_pci_slots == cap) {
+			size_t new_cap = cap ? cap * 2 : 32;
+			struct nvme_pci_slot *tmp;
+
+			tmp = realloc(r->pci_slots,
+				      new_cap * sizeof(*r->pci_slots));
+			if (!tmp)
+				return;
+			r->pci_slots = tmp;
+			cap = new_cap;
+		}
+		memcpy(r->pci_slots[r->nr_pci_slots].addr, addr, 10);
+		r->pci_slots[r->nr_pci_slots].addr[10] = '\0';
+		r->pci_slots[r->nr_pci_slots].name = strdup(entry->d_name);
+		if (!r->pci_slots[r->nr_pci_slots].name)
+			return;
+		r->nr_pci_slots++;
+	}
+}
+
 static char *nvme_ctrl_lookup_phy_slot(nvme_root_t r, const char *address)
 {
 	const char *slots_sysfs_dir = nvme_slots_sysfs_dir();
 	_cleanup_free_ char *target_addr = NULL;
 	_cleanup_dir_ DIR *slots_dir = NULL;
-	int ret;
 	struct dirent *entry;
 
-	if (!address || !slots_sysfs_dir)
+	if (!address || !slots_sysfs_dir || !is_pci_bdf_prefix(address))
 		return NULL;
+
+	/* Cache /sys/bus/pci/slots per root to avoid C*S directory walks */
+	if (r) {
+		size_t i;
+
+		if (!r->pci_slots_loaded)
+			nvme_load_pci_slots(r, slots_sysfs_dir);
+		for (i = 0; i < r->nr_pci_slots; i++) {
+			if (memcmp(r->pci_slots[i].addr, address, 10) == 0)
+				return strdup(r->pci_slots[i].name);
+		}
+		return NULL;
+	}
 
 	slots_dir = opendir(slots_sysfs_dir);
 	if (!slots_dir) {
 		nvme_msg(r, LOG_WARNING, "failed to open slots dir %s\n",
-		slots_sysfs_dir);
+			 slots_sysfs_dir);
 		return NULL;
 	}
 
@@ -2029,18 +2164,15 @@ static char *nvme_ctrl_lookup_phy_slot(nvme_root_t r, const char *address)
 		     entry->d_type == DT_UNKNOWN) &&
 		    strcmp(entry->d_name, ".") != 0 &&
 		    strcmp(entry->d_name, "..") != 0) {
-			_cleanup_free_ char *path = NULL;
+			char path[PATH_MAX];
 			_cleanup_free_ char *addr = NULL;
+			int n;
 
-			ret = asprintf(&path, "%s/%s",
-				       slots_sysfs_dir, entry->d_name);
-			if (ret < 0) {
-				errno = ENOMEM;
-				return NULL;
-			}
+			n = snprintf(path, sizeof(path), "%s/%s",
+				     slots_sysfs_dir, entry->d_name);
+			if (n < 0 || (size_t)n >= sizeof(path))
+				continue;
 			addr = nvme_get_attr(path, "address");
-
-			/* some directories don't have an address entry */
 			if (!addr)
 				continue;
 			if (strcmp(addr, target_addr) == 0)

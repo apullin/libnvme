@@ -1061,9 +1061,37 @@ static bool _nvme_ipaddrs_eq(struct sockaddr *addr1, struct sockaddr *addr2)
 	return false;
 }
 
+static bool _parse_numeric_ip(const char *str, struct sockaddr_storage *ss)
+{
+	if (strchr(str, '%'))
+		return false;
+
+	memset(ss, 0, sizeof(*ss));
+	if (!strchr(str, ':')) {
+		struct sockaddr_in *s4 = (struct sockaddr_in *)ss;
+
+		if (inet_pton(AF_INET, str, &s4->sin_addr) == 1) {
+			s4->sin_family = AF_INET;
+			return true;
+		}
+		return false;
+	}
+
+	{
+		struct sockaddr_in6 *s6 = (struct sockaddr_in6 *)ss;
+
+		if (inet_pton(AF_INET6, str, &s6->sin6_addr) == 1) {
+			s6->sin6_family = AF_INET6;
+			return true;
+		}
+		return false;
+	}
+}
+
 bool nvme_ipaddrs_eq(const char *addr1, const char *addr2)
 {
 	bool result = false;
+	struct sockaddr_storage ss1, ss2;
 	struct addrinfo *info1 = NULL, hint1 = { .ai_flags=AI_NUMERICHOST, .ai_family=AF_UNSPEC };
 	struct addrinfo *info2 = NULL, hint2 = { .ai_flags=AI_NUMERICHOST, .ai_family=AF_UNSPEC };
 
@@ -1072,6 +1100,11 @@ bool nvme_ipaddrs_eq(const char *addr1, const char *addr2)
 
 	if (!addr1 || !addr2)
 		return false;
+
+	/* Stack-parse standard numeric IPs; fall back to getaddrinfo() for %scope */
+	if (_parse_numeric_ip(addr1, &ss1) && _parse_numeric_ip(addr2, &ss2))
+		return _nvme_ipaddrs_eq((struct sockaddr *)&ss1,
+					(struct sockaddr *)&ss2);
 
 	if (getaddrinfo(addr1, 0, &hint1, &info1) || !info1)
 		goto ipaddrs_eq_fail;
