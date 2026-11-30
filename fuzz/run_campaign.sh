@@ -31,9 +31,12 @@ export UBSAN_OPTIONS="print_stacktrace=1:halt_on_error=1"
 TARGETS=(
     fuzz_diff_ioctl_mi
     fuzz_nbft
+    fuzz_l2_custom_mutator_nbft
     fuzz_mi_mctp
+    fuzz_l2_dbus_mctp
     fuzz_ioctl_mock
     fuzz_ioctl_all_cmds
+    fuzz_l2_uring_dmi_keys
     fuzz_uri_tls_json
     fuzz_tree_sysfs
 )
