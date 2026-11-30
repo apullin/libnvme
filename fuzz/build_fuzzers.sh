@@ -52,11 +52,12 @@ LIBS_MI=(
     -lpthread -ldl
 )
 
-cp "${BUILDDIR}/src/libnvme-mi.a" "${BUILDDIR}/libnvme-mi-nolog.a"
-ar d "${BUILDDIR}/libnvme-mi-nolog.a" nvme_log.c.o
+# Deduplicated MI archive without nvme_log.c.o for combined ioctl+mi fuzzing
+cp "${BUILDDIR}/src/libnvme-mi.a" "${BUILDDIR}/src/libnvme-mi-nolog.a"
+ar d "${BUILDDIR}/src/libnvme-mi-nolog.a" nvme_log.c.o
 
 LIBS_BOTH=(
-    "${BUILDDIR}/libnvme-mi-nolog.a"
+    "${BUILDDIR}/src/libnvme-mi-nolog.a"
     "${BUILDDIR}/src/libnvme.a"
     "${BUILDDIR}/ccan/libccan.a"
     $(pkg-config --libs json-c openssl libkeyutils dbus-1 liburing)
@@ -85,7 +86,7 @@ for target in fuzz_mi_mctp fuzz_l2_dbus_mctp; do
         -o "${OUTDIR}/${target}"
 done
 
-for target in fuzz_diff_ioctl_mi; do
+for target in fuzz_diff_ioctl_mi fuzz_l2_cov_gap; do
     echo "[+] Building ${target}..."
     "${CC:-clang}" -std=gnu99 -D_GNU_SOURCE -Wno-deprecated-declarations \
         -fsanitize=fuzzer,address,undefined -fno-omit-frame-pointer -g -O1 \
@@ -95,9 +96,10 @@ for target in fuzz_diff_ioctl_mi; do
         -o "${OUTDIR}/${target}"
 done
 
+# Seed corpora from existing test data
 mkdir -p "${OUTDIR}/corpus_nbft" "${OUTDIR}/corpus_uri_tls_json"
 cp -f "${ROOT}"/test/nbft/tables/* "${OUTDIR}/corpus_nbft/" 2>/dev/null || true
 cp -f "${ROOT}"/test/config/data/*.json "${OUTDIR}/corpus_uri_tls_json/" 2>/dev/null || true
 
-echo "[+] Built all 10 fuzzers in ${OUTDIR}:"
+echo "[+] Built all 11 fuzzers in ${OUTDIR}:"
 ls -lh "${OUTDIR}"
