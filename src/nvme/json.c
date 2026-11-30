@@ -302,6 +302,9 @@ static void json_update_port(struct json_object *ctrl_array, nvme_ctrl_t c)
 	struct json_object *port_obj = json_object_new_object();
 	const char *transport, *value;
 
+	if (!port_obj)
+		return;
+
 	transport = nvme_ctrl_get_transport(c);
 	if (!transport || !strcmp(transport, "pcie")) {
 		json_object_put(port_obj);
@@ -387,6 +390,8 @@ static void json_update_subsys(struct json_object *subsys_array,
 		return;
 
 	subsys_obj = json_object_new_object();
+	if (!subsys_obj)
+		return;
 
 	json_object_object_add(subsys_obj, "nqn",
 			       json_object_new_string(subsysnqn));
@@ -395,6 +400,10 @@ static void json_update_subsys(struct json_object *subsys_array,
 		json_object_object_add(subsys_obj, "application",
 				       json_object_new_string(app));
 	port_array = json_object_new_array();
+	if (!port_array) {
+		json_object_put(subsys_obj);
+		return;
+	}
 	nvme_subsystem_for_each_ctrl(s, c) {
 		json_update_port(port_array, c);
 	}
@@ -415,6 +424,10 @@ int json_update_config(nvme_root_t r, const char *config_file)
 	int ret = 0;
 
 	json_root = json_object_new_array();
+	if (!json_root) {
+		errno = ENOMEM;
+		return -1;
+	}
 	nvme_for_each_host(r, h) {
 		nvme_subsystem_t s;
 		const char *hostnqn, *hostid, *dhchap_key, *hostsymname;
@@ -423,8 +436,9 @@ int json_update_config(nvme_root_t r, const char *config_file)
 		if (!host_obj)
 			continue;
 		hostnqn = nvme_host_get_hostnqn(h);
-		json_object_object_add(host_obj, "hostnqn",
-				       json_object_new_string(hostnqn));
+		if (hostnqn)
+			json_object_object_add(host_obj, "hostnqn",
+					       json_object_new_string(hostnqn));
 		hostid = nvme_host_get_hostid(h);
 		if (hostid)
 			json_object_object_add(host_obj, "hostid",
@@ -442,6 +456,10 @@ int json_update_config(nvme_root_t r, const char *config_file)
 			json_object_object_add(host_obj, "persistent_discovery_ctrl",
 					       json_object_new_boolean(h->pdc_enabled));
 		subsys_array = json_object_new_array();
+		if (!subsys_array) {
+			json_object_put(host_obj);
+			continue;
+		}
 		nvme_for_each_subsystem(h, s) {
 			json_update_subsys(subsys_array, s);
 		}
@@ -480,6 +498,9 @@ static void json_dump_ctrl(struct json_object *ctrl_array, nvme_ctrl_t c)
 	struct nvme_fabrics_config *cfg = nvme_ctrl_get_config(c);
 	struct json_object *ctrl_obj = json_object_new_object();
 	const char *name, *transport, *value;
+
+	if (!ctrl_obj)
+		return;
 
 	name = nvme_ctrl_get_name(c);
 	if (name && strlen(name))
@@ -567,6 +588,8 @@ static unsigned int json_dump_subsys_multipath(nvme_subsystem_t s,
 		struct json_object *path_array;
 
 		ns_obj = json_object_new_object();
+		if (!ns_obj)
+			continue;
 		json_object_object_add(ns_obj, "nsid",
 				json_object_new_int(nvme_ns_get_nsid(n)));
 		if (nvme_ns_get_name(n))
@@ -574,12 +597,18 @@ static unsigned int json_dump_subsys_multipath(nvme_subsystem_t s,
 				json_object_new_string(nvme_ns_get_name(n)));
 
 		path_array = json_object_new_array();
+		if (!path_array) {
+			json_object_put(ns_obj);
+			continue;
+		}
 		nvme_namespace_for_each_path(n, p) {
 			struct json_object *path_obj;
 			struct json_object *ctrl_array;
 			nvme_ctrl_t c;
 
 			path_obj = json_object_new_object();
+			if (!path_obj)
+				continue;
 			if (nvme_path_get_name(p))
 				json_object_object_add(path_obj, "path",
 					json_object_new_string(nvme_path_get_name(p)));
@@ -594,6 +623,10 @@ static unsigned int json_dump_subsys_multipath(nvme_subsystem_t s,
 
 			c = nvme_path_get_ctrl(p);
 			ctrl_array = json_object_new_array();
+			if (!ctrl_array) {
+				json_object_put(path_obj);
+				continue;
+			}
 			json_dump_ctrl(ctrl_array, c);
 			json_object_object_add(path_obj, "controller", ctrl_array);
 			json_object_array_add(path_array, path_obj);
@@ -617,6 +650,8 @@ static void json_dump_subsys_non_multipath(nvme_subsystem_t s,
 			struct json_object *ns_obj;
 
 			ns_obj = json_object_new_object();
+			if (!ns_obj)
+				continue;
 			json_object_object_add(ns_obj, "nsid",
 				json_object_new_int(nvme_ns_get_nsid(n)));
 			if (nvme_ns_get_name(n))
@@ -624,6 +659,10 @@ static void json_dump_subsys_non_multipath(nvme_subsystem_t s,
 					json_object_new_string(nvme_ns_get_name(n)));
 
 			ctrl_array = json_object_new_array();
+			if (!ctrl_array) {
+				json_object_put(ns_obj);
+				continue;
+			}
 			json_dump_ctrl(ctrl_array, c);
 			json_object_object_add(ns_obj, "controller", ctrl_array);
 
@@ -640,6 +679,8 @@ static void json_dump_subsys(struct json_object *subsys_array,
 	const char *name = nvme_subsystem_get_name(s);
 	const char *nqn = nvme_subsystem_get_nqn(s);
 
+	if (!subsys_obj)
+		return;
 	if (name && strlen(name))
 		json_object_object_add(subsys_obj, "name",
 				       json_object_new_string(name));
@@ -648,6 +689,10 @@ static void json_dump_subsys(struct json_object *subsys_array,
 				       json_object_new_string(nqn));
 
 	ns_array = json_object_new_array();
+	if (!ns_array) {
+		json_object_put(subsys_obj);
+		return;
+	}
 	if (!json_dump_subsys_multipath(s, ns_array))
 		json_dump_subsys_non_multipath(s, ns_array);
 
@@ -666,12 +711,23 @@ int json_dump_tree(nvme_root_t r)
 	int ret = 0;
 
 	json_root = json_object_new_object();
+	if (!json_root) {
+		errno = ENOMEM;
+		return -1;
+	}
 	host_array = json_object_new_array();
+	if (!host_array) {
+		json_object_put(json_root);
+		errno = ENOMEM;
+		return -1;
+	}
 	nvme_for_each_host(r, h) {
 		nvme_subsystem_t s;
 		const char *hostid, *dhchap_key;
 
 		host_obj = json_object_new_object();
+		if (!host_obj)
+			continue;
 		if (nvme_host_get_hostnqn(h))
 			json_object_object_add(host_obj, "hostnqn",
 					       json_object_new_string(nvme_host_get_hostnqn(h)));
@@ -687,6 +743,10 @@ int json_dump_tree(nvme_root_t r)
 			json_object_object_add(host_obj, "persistent_discovery_ctrl",
 					       json_object_new_boolean(h->pdc_enabled));
 		subsys_array = json_object_new_array();
+		if (!subsys_array) {
+			json_object_put(host_obj);
+			continue;
+		}
 		nvme_for_each_subsystem(h, s) {
 			json_dump_subsys(subsys_array, s);
 		}

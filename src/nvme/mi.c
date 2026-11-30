@@ -238,8 +238,8 @@ void nvme_mi_ep_probe(struct nvme_mi_ep *ep)
 
 		nvme_mi_format_mn(&id, tmp);
 		nvme_msg(ep->root, LOG_DEBUG,
-			 "device %02x:%s: applying quirks 0x%08lx\n",
-			 id.vid, tmp, ep->quirks);
+			 "device %04x:%s: applying quirks 0x%08lx\n",
+			 le16_to_cpu(id.vid), tmp, ep->quirks);
 	}
 
 out_close:
