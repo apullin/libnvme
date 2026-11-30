@@ -20,6 +20,7 @@
 
 #include <sys/ioctl.h>
 #include <sys/stat.h>
+#include <sys/sysmacros.h>
 #include <sys/time.h>
 
 #include <ccan/build_assert/build_assert.h>
@@ -371,6 +372,26 @@ static void nvme_uring_cmd_exit(struct io_uring *ring)
 	io_uring_queue_exit(ring);
 }
 
+static bool nvme_chr_supports_admin_uring(const struct stat *st)
+{
+	char subsys_path[128], target[256];
+	const char *base;
+	ssize_t len;
+
+	snprintf(subsys_path, sizeof(subsys_path),
+		 "/sys/dev/char/%u:%u/subsystem",
+		 major(st->st_rdev), minor(st->st_rdev));
+	len = readlink(subsys_path, target, sizeof(target) - 1);
+	if (len <= 0)
+		return true;
+
+	target[len] = '\0';
+	base = strrchr(target, '/');
+	base = base ? base + 1 : target;
+	/* /dev/ng* only accepts NVME_URING_CMD_IO; admin logs must use ioctl */
+	return strcmp(base, "nvme-generic") != 0;
+}
+
 static int nvme_uring_cmd_admin_passthru_async(struct io_uring *ring, struct nvme_get_log_args *args)
 {
 	struct io_uring_sqe *sqe;
@@ -469,7 +490,8 @@ int nvme_get_log_page(int fd, __u32 xfer_len, struct nvme_get_log_args *args)
 	__u64 offset = 0, xfer, data_len = args->len;
 	__u64 start = args->lpo;
 	bool retain = args->rae;
-	void *ptr = args->log;
+	void *orig_ptr = args->log;
+	void *ptr = orig_ptr;
 	int ret;
 
 	args->fd = fd;
@@ -491,15 +513,15 @@ int nvme_get_log_page(int fd, __u32 xfer_len, struct nvme_get_log_args *args)
 	struct io_uring ring;
 	struct stat st;
 	bool use_uring = false;
+	bool uring_completed = false;
 
-	if (io_uring_kernel_support == IO_URING_AVAILABLE) {
-		if (fstat(fd, &st) == 0 && S_ISCHR(st.st_mode)) {
+	if (io_uring_kernel_support == IO_URING_AVAILABLE &&
+	    fstat(fd, &st) == 0 && S_ISCHR(st.st_mode) &&
+	    nvme_chr_supports_admin_uring(&st)) {
+		if (nvme_uring_cmd_setup(&ring) == 0)
 			use_uring = true;
-
-			if (nvme_uring_cmd_setup(&ring))
-				return -1;
-		}
 	}
+retry_ioctl:
 #endif
 	/*
 	 * 4k is the smallest possible transfer unit, so restricting to 4k
@@ -525,9 +547,22 @@ int nvme_get_log_page(int fd, __u32 xfer_len, struct nvme_get_log_args *args)
 				ret = nvme_uring_cmd_wait_complete(&ring, n);
 				n = 0;
 				if (ret) {
+					int saved_errno = errno;
+
 					nvme_uring_cmd_exit(&ring);
+					/* Retry via ioctl if fd rejected admin uring */
+					if (!uring_completed && ret < 0 &&
+					    (saved_errno == ENOTTY ||
+					     saved_errno == EOPNOTSUPP)) {
+						use_uring = false;
+						offset = 0;
+						ptr = orig_ptr;
+						goto retry_ioctl;
+					}
+					errno = saved_errno;
 					return ret;
 				}
+				uring_completed = true;
 			}
 			ret = nvme_uring_cmd_admin_passthru_async(&ring, args);
 			if (ret) {
@@ -553,10 +588,23 @@ int nvme_get_log_page(int fd, __u32 xfer_len, struct nvme_get_log_args *args)
 
 #ifdef CONFIG_LIBURING
 	if (io_uring_kernel_support == IO_URING_AVAILABLE && use_uring) {
+		int saved_errno;
+
 		ret = nvme_uring_cmd_wait_complete(&ring, n);
+		saved_errno = errno;
 		nvme_uring_cmd_exit(&ring);
-		if (ret)
+		if (ret) {
+			if (!uring_completed && ret < 0 &&
+			    (saved_errno == ENOTTY ||
+			     saved_errno == EOPNOTSUPP)) {
+				use_uring = false;
+				offset = 0;
+				ptr = orig_ptr;
+				goto retry_ioctl;
+			}
+			errno = saved_errno;
 			return ret;
+		}
 	}
 #endif
 	return 0;
