@@ -15,6 +15,18 @@
 
 extern const char *nvmf_dev;
 
+int nvme_submit_passthru(int fd, unsigned long ioctl_cmd,
+			 struct nvme_passthru_cmd *cmd, __u32 *result)
+{
+	(void)fd;
+	(void)ioctl_cmd;
+	if (cmd->addr && cmd->data_len)
+		memset((void *)(uintptr_t)cmd->addr, 0, cmd->data_len);
+	if (result)
+		*result = 0;
+	return 0;
+}
+
 static double now_sec(void)
 {
 	struct timespec ts;
@@ -147,6 +159,71 @@ int main(void)
 	       opt_iters / dt_opt, (dt_opt * 1e9) / opt_iters);
 
 	nvme_free_ctrl(c);
+
+	/* 4. 64-controller NVMe/TCP + 32-PCI-slot fleet topology scan */
+	char fbase[128], fp1[384], fp2[384], fsl[384];
+	snprintf(fbase, sizeof(fbase), "/dev/shm/nvme-fleet-%d", (int)getpid());
+	snprintf(cmd, sizeof(cmd),
+		 "mkdir -p '%s/sys/class/nvme' '%s/sys/class/nvme-subsystem' '%s/sys/block' '%s/sys/bus/pci/slots' '%s/sys/devices'",
+		 fbase, fbase, fbase, fbase, fbase);
+	(void)system(cmd);
+	for (int s = 0; s < 32; s++) {
+		char saddr[32];
+		snprintf(fp1, sizeof(fp1), "%s/sys/bus/pci/slots/%d", fbase, s);
+		(void)mkdir(fp1, 0755);
+		snprintf(saddr, sizeof(saddr), "0000:%02x:00\n", s + 1);
+		snprintf(fp2, sizeof(fp2), "%s/address", fp1);
+		write_file(fp2, saddr);
+	}
+	for (int i = 0; i < 64; i++) {
+		char nqn[128], caddr[128], fpath[420];
+		snprintf(nqn, sizeof(nqn),
+			 "nqn.2014-08.org.nvmexpress:uuid:11111111-2222-3333-4444-%012d\n", i);
+		snprintf(fp1, sizeof(fp1), "%s/sys/devices/nvme-subsys%d", fbase, i);
+		(void)mkdir(fp1, 0755);
+		snprintf(fpath, sizeof(fpath), "%s/subsysnqn", fp1); write_file(fpath, nqn);
+		snprintf(fpath, sizeof(fpath), "%s/subsystype", fp1); write_file(fpath, "nvm\n");
+		snprintf(fp2, sizeof(fp2), "%s/sys/devices/nvme%d", fbase, i);
+		(void)mkdir(fp2, 0755);
+		snprintf(fpath, sizeof(fpath), "%s/transport", fp2); write_file(fpath, "tcp\n");
+		snprintf(fpath, sizeof(fpath), "%s/state", fp2); write_file(fpath, "live\n");
+		snprintf(fpath, sizeof(fpath), "%s/subsysnqn", fp2); write_file(fpath, nqn);
+		snprintf(caddr, sizeof(caddr), "traddr=10.0.%d.%d,trsvcid=4420,src_addr=10.0.0.1\n",
+			 (i >> 8) & 0xff, (i & 0xff) + 1);
+		snprintf(fpath, sizeof(fpath), "%s/address", fp2); write_file(fpath, caddr);
+		snprintf(fsl, sizeof(fsl), "%s/nvme%d", fp1, i); (void)symlink(fp2, fsl);
+		snprintf(fsl, sizeof(fsl), "%s/subsystem", fp2); (void)symlink(fp1, fsl);
+		snprintf(fsl, sizeof(fsl), "%s/sys/class/nvme-subsystem/nvme-subsys%d", fbase, i); (void)symlink(fp1, fsl);
+		snprintf(fsl, sizeof(fsl), "%s/sys/class/nvme/nvme%d", fbase, i); (void)symlink(fp2, fsl);
+	}
+
+	/* 5. nvme_ipaddrs_eq IPv4 + IPv6 comparison throughput */
+	const int ip_iters = 100000;
+	int eq_cnt = 0;
+	t0 = now_sec();
+	for (int i = 0; i < ip_iters; i++) {
+		eq_cnt += nvme_ipaddrs_eq("10.0.1.25", "10.0.1.25");
+		eq_cnt += nvme_ipaddrs_eq("2001:db8::1", "2001:0db8:0:0::1");
+	}
+	double dt_ip = now_sec() - t0;
+	sink ^= (uint32_t)eq_cnt;
+	printf("  [nvme_ipaddrs_eq]   %8.0f cmp/s   (%6.1f ns / cmp)\n",
+	       (2.0 * ip_iters) / dt_ip, (dt_ip * 1e9) / (2.0 * ip_iters));
+
+	/* 6. Single-PDU 512B SMART log setup/teardown on chrdev */
+	int chrfd = open("/dev/null", O_RDONLY);
+	struct nvme_smart_log smart;
+	const int smart_iters = 5000;
+	t0 = now_sec();
+	for (int i = 0; i < smart_iters; i++)
+		(void)nvme_get_log_smart(chrfd, NVME_NSID_ALL, false, &smart);
+	double dt_smart = now_sec() - t0;
+	printf("  [512B SMART Log]    %8.0f ops/s   (%6.2f us / op)\n",
+	       smart_iters / dt_smart, (dt_smart * 1e6) / smart_iters);
+	if (chrfd >= 0)
+		close(chrfd);
+	snprintf(cmd, sizeof(cmd), "rm -rf '%s'", fbase);
+	(void)system(cmd);
 	nvme_free_tree(r);
 	snprintf(cmd, sizeof(cmd), "rm -rf '%s'", base);
 	(void)system(cmd);
