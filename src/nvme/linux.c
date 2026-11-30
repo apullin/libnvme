@@ -12,6 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
+#include <limits.h>
 
 #include <sys/param.h>
 #include <sys/stat.h>
@@ -563,12 +564,17 @@ static int __nvme_set_attr(const char *path, const char *value)
 int nvme_set_attr(const char *dir, const char *attr, const char *value)
 {
 	_cleanup_free_ char *path = NULL;
+	char sbuf[PATH_MAX];
 	int ret;
 
 	if (!dir || !attr || !value) {
 		errno = EINVAL;
 		return -1;
 	}
+
+	ret = snprintf(sbuf, sizeof(sbuf), "%s/%s", dir, attr);
+	if (ret >= 0 && (size_t)ret < sizeof(sbuf))
+		return __nvme_set_attr(sbuf, value);
 
 	ret = asprintf(&path, "%s/%s", dir, attr);
 	if (ret < 0)
@@ -623,12 +629,17 @@ static char *__nvme_get_attr(const char *path)
 char *nvme_get_attr(const char *dir, const char *attr)
 {
 	_cleanup_free_ char *path = NULL;
+	char sbuf[PATH_MAX];
 	int ret;
 
 	if (!dir || !attr) {
 		errno = EINVAL;
 		return NULL;
 	}
+
+	ret = snprintf(sbuf, sizeof(sbuf), "%s/%s", dir, attr);
+	if (ret >= 0 && (size_t)ret < sizeof(sbuf))
+		return __nvme_get_attr(sbuf);
 
 	ret = asprintf(&path, "%s/%s", dir, attr);
 	if (ret < 0) {
