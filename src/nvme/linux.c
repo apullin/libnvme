@@ -2134,7 +2134,8 @@ unsigned char *nvme_import_tls_key_versioned(const char *encoded_key,
 		errno = EINVAL;
 		return NULL;
 	}
-	*version = _version;
+	if (version)
+		*version = _version;
 
 	if (encoded_key[len - 1] != ':')
 		goto err_inval;
@@ -2155,7 +2156,8 @@ unsigned char *nvme_import_tls_key_versioned(const char *encoded_key,
 		errno = EINVAL;
 		return NULL;
 	}
-	*hmac = _hmac;
+	if (hmac)
+		*hmac = _hmac;
 
 	err = base64_decode(encoded_key + 16, len - 17, decoded_key);
 	if (err < 0) {
@@ -2187,7 +2189,8 @@ unsigned char *nvme_import_tls_key_versioned(const char *encoded_key,
 	}
 	memcpy(key_data, decoded_key, decoded_len);
 
-	*key_len = decoded_len;
+	if (key_len)
+		*key_len = decoded_len;
 	return key_data;
 
 err_inval:
@@ -2207,7 +2210,9 @@ unsigned char *nvme_import_tls_key(const char *encoded_key, int *key_len,
 	if (!psk)
 		return NULL;
 
-	*hmac = _hmac;
-	*key_len = len;
+	if (hmac)
+		*hmac = _hmac;
+	if (key_len)
+		*key_len = len;
 	return psk;
 }

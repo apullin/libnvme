@@ -10,6 +10,7 @@
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <sys/stat.h>
 
 #include <arpa/inet.h>
 #include <ccan/endian/endian.h>
@@ -760,8 +761,14 @@ int nvme_nbft_read(struct nbft_info **nbft, const char *filename)
 	__u8 *raw_nbft = NULL;
 	size_t raw_nbft_size, nread;
 	FILE *raw_nbft_fp = NULL;
+	struct stat st;
 	long pos;
 	int i;
+
+	if (!nbft || !filename) {
+		errno = EINVAL;
+		return 1;
+	}
 
 	/*
 	 * read in raw nbft file
@@ -770,6 +777,14 @@ int nvme_nbft_read(struct nbft_info **nbft, const char *filename)
 	if (raw_nbft_fp == NULL) {
 		nvme_msg(NULL, LOG_ERR, "Failed to open %s: %s\n",
 			 filename, strerror(errno));
+		errno = EINVAL;
+		return 1;
+	}
+
+	/* Reject directories, where fopen() succeeds and ext4 SEEK_END is LONG_MAX */
+	if (fstat(fileno(raw_nbft_fp), &st) || !S_ISREG(st.st_mode)) {
+		nvme_msg(NULL, LOG_ERR, "%s is not a regular file\n", filename);
+		fclose(raw_nbft_fp);
 		errno = EINVAL;
 		return 1;
 	}
