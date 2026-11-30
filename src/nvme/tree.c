@@ -713,8 +713,19 @@ struct nvme_subsystem *nvme_alloc_subsystem(struct nvme_host *h,
 		free(s);
 		return NULL;
 	}
-	if (name)
-		nvme_init_subsystem(s, name);
+	if (name && nvme_init_subsystem(s, name) < 0) {
+		free(s->model);
+		free(s->serial);
+		free(s->firmware);
+		free(s->subsystype);
+		free(s->name);
+		free(s->sysfs_dir);
+		free(s->application);
+		free(s->iopolicy);
+		free(s->subsysnqn);
+		free(s);
+		return NULL;
+	}
 	list_head_init(&s->ctrls);
 	list_head_init(&s->namespaces);
 	list_node_init(&s->entry);
@@ -863,6 +874,10 @@ static int nvme_init_subsystem(nvme_subsystem_t s, const char *name)
 			s->subsystype = strdup("nvm");
 	}
 	s->name = strdup(name);
+	if (!s->name) {
+		free(path);
+		return -1;
+	}
 	s->sysfs_dir = (char *)path;
 	if (s->h->r->application)
 		s->application = strdup(s->h->r->application);
@@ -1020,6 +1035,11 @@ static int nvme_ctrl_scan_path(nvme_root_t r, struct nvme_ctrl *c, char *name)
 
 	p->c = c;
 	p->name = strdup(name);
+	if (!p->name) {
+		free(p);
+		errno = ENOMEM;
+		return -1;
+	}
 	p->sysfs_dir = path;
 	path = NULL;
 	p->ana_state = nvme_get_path_attr(p, "ana_state");
@@ -1464,20 +1484,42 @@ struct nvme_ctrl *nvme_create_ctrl(nvme_root_t r,
 	list_node_init(&c->entry);
 	c->transport = strdup(transport);
 	c->subsysnqn = strdup(subsysnqn);
-	if (traddr)
+	if (!c->transport || !c->subsysnqn) {
+		nvme_free_ctrl(c);
+		errno = ENOMEM;
+		return NULL;
+	}
+	if (traddr) {
 		c->traddr = strdup(traddr);
+		if (!c->traddr)
+			goto err_oom;
+	}
 	if (host_traddr) {
 		if (traddr_is_hostname(transport, host_traddr))
 			c->cfg.host_traddr = hostname2traddr(r, host_traddr);
-		if (!c->cfg.host_traddr)
+		if (!c->cfg.host_traddr) {
 			c->cfg.host_traddr = strdup(host_traddr);
+			if (!c->cfg.host_traddr)
+				goto err_oom;
+		}
 	}
-	if (host_iface)
+	if (host_iface) {
 		c->cfg.host_iface = strdup(host_iface);
-	if (trsvcid)
+		if (!c->cfg.host_iface)
+			goto err_oom;
+	}
+	if (trsvcid) {
 		c->trsvcid = strdup(trsvcid);
+		if (!c->trsvcid)
+			goto err_oom;
+	}
 
 	return c;
+
+err_oom:
+	nvme_free_ctrl(c);
+	errno = ENOMEM;
+	return NULL;
 }
 
 /**
@@ -2117,6 +2159,12 @@ static int nvme_reconfigure_ctrl(nvme_root_t r, nvme_ctrl_t c, const char *path,
 
 	c->name = xstrdup(name);
 	c->sysfs_dir = xstrdup(path);
+	if ((name && !c->name) || (path && !c->sysfs_dir)) {
+		FREE_CTRL_ATTR(c->name);
+		FREE_CTRL_ATTR(c->sysfs_dir);
+		errno = ENOMEM;
+		return -1;
+	}
 	c->firmware = nvme_get_ctrl_attr(c, "firmware_rev");
 	c->model = nvme_get_ctrl_attr(c, "model");
 	c->state = nvme_get_ctrl_attr(c, "state");
@@ -2241,6 +2289,10 @@ static nvme_ctrl_t nvme_ctrl_alloc(nvme_root_t r, nvme_subsystem_t s,
 		traddr = addr;
 	} else {
 		address = strdup(addr);
+		if (!address) {
+			errno = ENOMEM;
+			return NULL;
+		}
 		a = strtok_r(address, ",", &e);
 		while (a && strlen(a)) {
 			if (!strncmp(a, "traddr=", 7))
@@ -2964,6 +3016,10 @@ static nvme_ns_t nvme_ns_open(const char *sys_path, const char *name)
 	n->head = head;
 	n->fd = -1;
 	n->name = strdup(name);
+	if (!n->name) {
+		errno = ENOMEM;
+		goto free_ns;
+	}
 
 	nvme_ns_set_generic_name(n, name);
 
