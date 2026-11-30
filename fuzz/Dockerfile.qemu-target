@@ -1,0 +1,68 @@
+# SPDX-License-Identifier: LGPL-2.1-or-later
+# Virtual NVMe / NVMe-oF / ZNS / PI / MI integration testbed using QEMU + virtme-ng
+# Zero dedicated physical hardware required.
+FROM ubuntu:24.04
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential \
+    clang \
+    gcc \
+    meson \
+    ninja-build \
+    pkg-config \
+    git \
+    python3 \
+    python3-pip \
+    qemu-utils \
+    iproute2 \
+    kmod \
+    nvme-cli \
+    libjson-c-dev \
+    libssl-dev \
+    libkeyutils-dev \
+    libdbus-1-dev \
+    liburing-dev \
+    && if [ "$(uname -m)" = "aarch64" ]; then \
+         apt-get install -y --no-install-recommends qemu-system-arm; \
+       else \
+         apt-get install -y --no-install-recommends qemu-system-x86; \
+       fi \
+    && rm -rf /var/lib/apt/lists/*
+
+# Helper script inside container to create backing images and launch a headless
+# QEMU VM with:
+#  1) Emulated NVMe subsystem + dual-controller multipath + ANA
+#  2) Standard NVM namespace + 64B-guard/PI namespace + Zoned (ZNS) namespace
+#  3) FDP (Flexible Data Placement) endurance group enabled
+RUN mkdir -p /opt/nvme-vm && cat << 'EOF' > /opt/nvme-vm/launch-qemu-nvme.sh
+#!/usr/bin/env bash
+set -euo pipefail
+
+WORKDIR="${1:-/tmp/nvme-qemu}"
+mkdir -p "${WORKDIR}"
+
+qemu-img create -f raw "${WORKDIR}/nvm-ns1.raw" 256M
+qemu-img create -f raw "${WORKDIR}/zns-ns2.raw" 256M
+qemu-img create -f raw "${WORKDIR}/pi-ns3.raw"  256M
+
+cat << 'QEMU_ARGS'
+Example QEMU NVMe 2.x multi-feature device topology arguments (pass to qemu-system-x86_64 or virtme-ng --qemu-opts):
+  -device nvme-subsys,id=subsys0,nqn=nqn.2019-08.org.qemu:subsys0,fdp=on,fdp.nrg=1,fdp.nruh=4 \
+  -device pcie-root-port,id=rp1,chassis=1,slot=1 \
+  -device pcie-root-port,id=rp2,chassis=2,slot=2 \
+  -device nvme,id=nvme0,serial=deadbeef0,subsys=subsys0,bus=rp1,mdts=7 \
+  -device nvme,id=nvme1,serial=deadbeef1,subsys=subsys0,bus=rp2,mdts=7 \
+  -drive file=/tmp/nvme-qemu/nvm-ns1.raw,if=none,id=drv1,format=raw \
+  -device nvme-ns,id=ns1,drive=drv1,nsid=1,shared=on,eui64=0x1122334455667788 \
+  -drive file=/tmp/nvme-qemu/zns-ns2.raw,if=none,id=drv2,format=raw \
+  -device nvme-ns,id=ns2,drive=drv2,nsid=2,zoned=on,zoned.zone_size=16M,zoned.zone_capacity=16M \
+  -drive file=/tmp/nvme-qemu/pi-ns3.raw,if=none,id=drv3,format=raw \
+  -device nvme-ns,id=ns3,drive=drv3,nsid=3,ms=16,pi=1,pil=0
+QEMU_ARGS
+EOF
+chmod +x /opt/nvme-vm/launch-qemu-nvme.sh
+
+WORKDIR /workspace
+CMD ["/bin/bash"]

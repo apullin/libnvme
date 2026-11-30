@@ -1,0 +1,37 @@
+# SPDX-License-Identifier: LGPL-2.1-or-later
+# In-process libFuzzer + ASan/UBSan + Cross-Endian QA container for libnvme
+FROM ubuntu:24.04
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential \
+    clang \
+    libclang-rt-18-dev \
+    lld \
+    llvm \
+    gdb \
+    valgrind \
+    meson \
+    ninja-build \
+    pkg-config \
+    git \
+    ca-certificates \
+    python3 \
+    python3-dev \
+    swig \
+    libjson-c-dev \
+    libssl-dev \
+    libkeyutils-dev \
+    libdbus-1-dev \
+    liburing-dev \
+    linux-libc-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /workspace
+COPY . /workspace
+
+RUN chmod +x /workspace/fuzz/build_fuzzers.sh && \
+    /workspace/fuzz/build_fuzzers.sh
+
+CMD ["/bin/bash"]
