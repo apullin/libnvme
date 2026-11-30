@@ -33,6 +33,7 @@ TARGETS=(
     fuzz_nbft
     fuzz_mi_mctp
     fuzz_ioctl_mock
+    fuzz_ioctl_all_cmds
     fuzz_uri_tls_json
     fuzz_tree_sysfs
 )

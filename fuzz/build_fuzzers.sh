@@ -63,7 +63,7 @@ LIBS_BOTH=(
     -lpthread -ldl
 )
 
-for target in fuzz_nbft fuzz_uri_tls_json fuzz_ioctl_mock fuzz_tree_sysfs; do
+for target in fuzz_nbft fuzz_uri_tls_json fuzz_ioctl_mock fuzz_ioctl_all_cmds fuzz_tree_sysfs; do
     echo "[+] Building ${target}..."
     "${CC:-clang}" -std=gnu99 -D_GNU_SOURCE -Wno-deprecated-declarations \
         -fsanitize=fuzzer,address,undefined -fno-omit-frame-pointer -g -O1 \
@@ -99,5 +99,5 @@ mkdir -p "${OUTDIR}/corpus_nbft" "${OUTDIR}/corpus_uri_tls_json"
 cp -f "${ROOT}"/test/nbft/tables/* "${OUTDIR}/corpus_nbft/" 2>/dev/null || true
 cp -f "${ROOT}"/test/config/data/*.json "${OUTDIR}/corpus_uri_tls_json/" 2>/dev/null || true
 
-echo "[+] Built all 6 fuzzers in ${OUTDIR}:"
+echo "[+] Built all 7 fuzzers in ${OUTDIR}:"
 ls -lh "${OUTDIR}"
