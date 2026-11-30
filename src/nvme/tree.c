@@ -1968,7 +1968,7 @@ static char *nvme_ctrl_lookup_phy_slot(nvme_root_t r, const char *address)
 	int ret;
 	struct dirent *entry;
 
-	if (!address)
+	if (!address || !slots_sysfs_dir)
 		return NULL;
 
 	slots_dir = opendir(slots_sysfs_dir);
@@ -1979,6 +1979,8 @@ static char *nvme_ctrl_lookup_phy_slot(nvme_root_t r, const char *address)
 	}
 
 	target_addr = strndup(address, 10);
+	if (!target_addr)
+		return NULL;
 	while ((entry = readdir(slots_dir))) {
 		if ((entry->d_type == DT_DIR ||
 		     entry->d_type == DT_LNK ||

@@ -45,8 +45,9 @@ def _track_tree_child(parent, child):
 	#include "nvme/types.h"
 	#include "nvme/nbft.h"
 
-	static int connect_err = 0;
-	static int discover_err = 0;
+	/* Per-thread error state since connect/discover release the Python GIL */
+	static __thread int connect_err = 0;
+	static __thread int discover_err = 0;
 
 	static void PyDict_SetItemStringDecRef(PyObject * p, const char *key, PyObject *val) {
 		if (!val) {
