@@ -205,16 +205,11 @@ nvme_host_t nvme_default_host(nvme_root_t r)
 {
 	_cleanup_free_ char *hostnqn = NULL;
 	_cleanup_free_ char *hostid = NULL;
-	struct nvme_host *h;
 
 	if (nvme_host_get_ids(r, NULL, NULL, &hostnqn, &hostid))
 		return NULL;
 
-	h = nvme_lookup_host(r, hostnqn, hostid);
-
-	nvme_host_set_hostsymname(h, NULL);
-
-	return h;
+	return nvme_lookup_host(r, hostnqn, hostid);
 }
 
 static void nvme_filter_subsystem(nvme_root_t r, nvme_subsystem_t s,
@@ -796,12 +791,18 @@ struct nvme_host *nvme_lookup_host(nvme_root_t r, const char *hostnqn,
 			continue;
 		return h;
 	}
-	h = calloc(1,sizeof(*h));
+	h = calloc(1, sizeof(*h));
 	if (!h)
 		return NULL;
 	h->hostnqn = strdup(hostnqn);
 	if (hostid)
 		h->hostid = strdup(hostid);
+	if (!h->hostnqn || (hostid && !h->hostid)) {
+		free(h->hostnqn);
+		free(h->hostid);
+		free(h);
+		return NULL;
+	}
 	list_head_init(&h->subsystems);
 	list_node_init(&h->entry);
 	h->r = r;
@@ -914,6 +915,8 @@ static int nvme_scan_subsystem(struct nvme_root *r, const char *name)
 		nvme_msg(r, LOG_DEBUG, "creating detached subsystem '%s'\n",
 			 name);
 		h = nvme_default_host(r);
+		if (!h)
+			return -1;
 		s = nvme_alloc_subsystem(h, name, subsysnqn);
 		if (!s) {
 			errno = ENOMEM;
@@ -2175,6 +2178,8 @@ int nvme_init_ctrl(nvme_host_t h, nvme_ctrl_t c, int instance)
 	}
 	if (s->subsystype && !strcmp(s->subsystype, "discovery"))
 		c->discovery_ctrl = true;
+	/* Unlink first in case c is being re-initialized after a prior link */
+	list_del_init(&c->entry);
 	c->s = s;
 	list_add_tail(&s->ctrls, &c->entry);
 	return ret;

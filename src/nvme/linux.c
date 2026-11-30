@@ -1875,7 +1875,7 @@ int __nvme_import_keys_from_config(nvme_host_t h, nvme_ctrl_t c,
 	if (keyring) {
 		kr_id = nvme_lookup_keyring(keyring);
 		if (kr_id == 0)
-			return -errno;
+			return errno ? -errno : -ENOKEY;
 	} else
 		kr_id = c->cfg.keyring;
 
@@ -1887,12 +1887,15 @@ int __nvme_import_keys_from_config(nvme_host_t h, nvme_ctrl_t c,
 	if (!kr_id) {
 		kr_id = nvme_lookup_keyring(".nvme");
 		if (kr_id == 0)
-			return -errno;
+			return errno ? -errno : -ENOKEY;
 	}
 
 	if (nvme_set_keyring(kr_id) < 0) {
+		/* Save errno before nvme_msg() can clobber it */
+		int err = errno ? errno : ENOKEY;
+
 		nvme_msg(h->r, LOG_ERR, "Failed to set keyring\n");
-		return -errno;
+		return -err;
 	}
 
 	identity = nvme_ctrl_get_tls_key_identity(c);
@@ -1904,9 +1907,11 @@ int __nvme_import_keys_from_config(nvme_host_t h, nvme_ctrl_t c,
 					   subsysnqn, identity, key);
 
 	if (id <= 0) {
+		int err = (id < 0) ? (int)(-id) : (errno ? errno : ENOKEY);
+
 		nvme_msg(h->r, LOG_ERR, "Failed to insert TLS KEY, error %d\n",
-			 errno);
-		return -errno;
+			 err);
+		return -err;
 	}
 
 out:
