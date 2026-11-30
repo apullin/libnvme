@@ -207,7 +207,7 @@ struct nvme_mi_msg_resp {
 	struct nvme_mi_msg_hdr hdr;
 	__u8	status;
 	__u8	rsvd0[3];
-};
+} __attribute__((packed));
 
 /**
  * enum nvme_mi_mi_opcode - Operation code for supported NVMe-MI commands.
@@ -240,7 +240,7 @@ struct nvme_mi_mi_req_hdr {
 	__u8	opcode;
 	__u8	rsvd0[3];
 	__le32	cdw0, cdw1;
-};
+} __attribute__((packed));
 
 /**
  * struct nvme_mi_mi_resp_hdr - MI response message header.
@@ -254,7 +254,7 @@ struct nvme_mi_mi_resp_hdr {
 	struct nvme_mi_msg_hdr hdr;
 	__u8	status;
 	__u8	nmresp[3];
-};
+} __attribute__((packed));
 
 /**
  * enum nvme_mi_dtyp - Data Structure Type field.
