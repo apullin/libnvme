@@ -515,7 +515,9 @@ int nvme_get_log_page(int fd, __u32 xfer_len, struct nvme_get_log_args *args)
 	bool use_uring = false;
 	bool uring_completed = false;
 
-	if (io_uring_kernel_support == IO_URING_AVAILABLE &&
+	/* Single-PDU reads cannot pipeline SQEs; skip io_uring VMA setup/teardown */
+	if (data_len > xfer_len &&
+	    io_uring_kernel_support == IO_URING_AVAILABLE &&
 	    fstat(fd, &st) == 0 && S_ISCHR(st.st_mode) &&
 	    nvme_chr_supports_admin_uring(&st)) {
 		if (nvme_uring_cmd_setup(&ring) == 0)
