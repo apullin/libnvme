@@ -98,9 +98,11 @@ __nvme_msg(nvme_root_t r, int level,
 
 void nvme_init_logging(nvme_root_t r, int lvl, bool log_pid, bool log_tstamp)
 {
-	r->log.level = lvl;
-	r->log.pid = log_pid;
-	r->log.timestamp = log_tstamp;
+	struct nvme_log *l = r ? &r->log : &def_log;
+
+	l->level = lvl;
+	l->pid = log_pid;
+	l->timestamp = log_tstamp;
 }
 
 int nvme_get_logging_level(nvme_root_t r, bool *log_pid, bool *log_tstamp)

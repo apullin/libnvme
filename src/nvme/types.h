@@ -651,8 +651,14 @@ enum nvme_cmbsz {
  */
 static inline __u64 nvme_cmb_size(__u32 cmbsz)
 {
+	__u32 szu = NVME_CMBSZ_SZU(cmbsz);
+
+	/* Return 0 on reserved SZU codes (e.g. 0xffffffff on PCIe hot-unplug) */
+	if (szu > NVME_CMBSZ_SZU_64G)
+		return 0;
+
 	return ((__u64)NVME_CMBSZ_SZ(cmbsz)) *
-		(1ULL << (12 + 4 * NVME_CMBSZ_SZU(cmbsz)));
+		(1ULL << (12 + 4 * szu));
 }
 
 /**
@@ -966,8 +972,13 @@ enum nvme_pmrebs {
  */
 static inline __u64 nvme_pmr_size(__u32 pmrebs)
 {
+	__u32 szu = NVME_PMREBS_PMRSZU(pmrebs);
+
+	if (szu > NVME_PMREBS_PMRSZU_1G)
+		return 0;
+
 	return ((__u64)NVME_PMREBS_PMRWBZ(pmrebs)) *
-		(1ULL << (10 * NVME_PMREBS_PMRSZU(pmrebs)));
+		(1ULL << (10 * szu));
 }
 
 /**
@@ -993,7 +1004,7 @@ enum nvme_pmrswtp {
 };
 
 #define NVME_PMRSWTP_PMRSWTU(pmrswtp)	NVME_GET(pmrswtp, PMRSWTP_PMRSWTU)
-#define NVME_PMRSWTP_PMRSWTV(pmrswtp)	NVME_GET(pmrswtp, PMRSWTP_PMRSWTU)
+#define NVME_PMRSWTP_PMRSWTV(pmrswtp)	NVME_GET(pmrswtp, PMRSWTP_PMRSWTV)
 
 /**
  * nvme_pmr_throughput() - Calculate throughput of persistent memory buffer
@@ -1003,8 +1014,13 @@ enum nvme_pmrswtp {
  */
 static inline __u64 nvme_pmr_throughput(__u32 pmrswtp)
 {
+	__u32 swtu = NVME_PMRSWTP_PMRSWTU(pmrswtp);
+
+	if (swtu > NVME_PMRSWTP_PMRSWTU_GBPS)
+		return 0;
+
 	return ((__u64)NVME_PMRSWTP_PMRSWTV(pmrswtp)) *
-		(1ULL << (10 * NVME_PMRSWTP_PMRSWTU(pmrswtp)));
+		(1ULL << (10 * swtu));
 }
 
 /**
